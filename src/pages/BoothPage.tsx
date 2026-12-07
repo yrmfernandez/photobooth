@@ -1,0 +1,447 @@
+import { useLiveQuery } from 'dexie-react-hooks'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { db, updateSettings } from '../db/database'
+import { useObjectUrl, useSettingsLoaded } from '../db/hooks'
+import { PrintPanel, sendOutput } from '../components/PrintPanel'
+import { TemplatePreview } from '../components/TemplatePreview'
+import { Button } from '../components/ui'
+import {
+  captureFrame,
+  listCameras,
+  startCamera,
+  stopStream,
+  type CameraInfo,
+} from '../services/cameraService'
+import { createSession, finalizeSession, savePhoto } from '../services/sessionService'
+import type { BoothEvent, CapturedPhoto, GeneratedOutput, Session, Template } from '../types'
+import { describeError, wait } from '../utils/misc'
+
+type Phase = 'ready' | 'shooting' | 'review' | 'composing' | 'result'
+
+export function BoothPage() {
+  const navigate = useNavigate()
+  const [settings, settingsLoaded] = useSettingsLoaded()
+  const event = useLiveQuery(
+    async () => (settings.activeEventId ? ((await db.events.get(settings.activeEventId)) ?? null) : null),
+    [settings.activeEventId],
+  )
+  const template = useLiveQuery(
+    async () => (event?.templateId ? ((await db.templates.get(event.templateId)) ?? null) : null),
+    [event?.templateId],
+  )
+
+  if (!settingsLoaded || event === undefined || template === undefined) {
+    return <div className="grid min-h-dvh place-items-center bg-slate-950 text-slate-400">Loading…</div>
+  }
+  if (!event || !template || !template.slots.length) {
+    return (
+      <div className="grid min-h-dvh place-items-center bg-slate-950 p-6 text-center text-white">
+        <div>
+          <p className="text-2xl font-semibold">The booth isn't ready yet</p>
+          <p className="mt-2 text-slate-400">
+            {!event ? 'Choose an active event first.' : 'Assign a design with at least one photo slot to the active event.'}
+          </p>
+          <div className="mt-6 flex justify-center gap-2">
+            <Button onClick={() => navigate('/')}>Back</Button>
+            <Button variant="primary" onClick={() => navigate('/events')}>
+              Go to events
+            </Button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+  return <Booth event={event} template={template} />
+}
+
+function Booth({ event, template }: { event: BoothEvent; template: Template }) {
+  const navigate = useNavigate()
+  const [settings] = useSettingsLoaded()
+  const videoRef = useRef<HTMLVideoElement>(null)
+  const streamRef = useRef<MediaStream | null>(null)
+  const alive = useRef(true)
+  const [cameraError, setCameraError] = useState<string>()
+  const [cameras, setCameras] = useState<CameraInfo[]>([])
+  const [phase, setPhase] = useState<Phase>('ready')
+  const [session, setSession] = useState<Session>()
+  const [shots, setShots] = useState<(CapturedPhoto | undefined)[]>([])
+  const [retakes, setRetakes] = useState<number[]>([])
+  const [current, setCurrent] = useState(0)
+  const [count, setCount] = useState<number | null>(null)
+  const [flash, setFlash] = useState(false)
+  const [output, setOutput] = useState<GeneratedOutput>()
+  const [error, setError] = useState<string>()
+  const [exitOpen, setExitOpen] = useState(false)
+  const total = template.slots.length
+  const mirror = settings.mirror
+
+  // ---- camera lifecycle --------------------------------------------------
+  const openCamera = useCallback(async (deviceId?: string) => {
+    stopStream(streamRef.current)
+    streamRef.current = null
+    setCameraError(undefined)
+    try {
+      const stream = await startCamera(deviceId)
+      if (!alive.current) return stopStream(stream)
+      streamRef.current = stream
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream
+        await videoRef.current.play().catch(() => undefined)
+      }
+      setCameras(await listCameras())
+    } catch (e) {
+      setCameraError((e as Error).message)
+    }
+  }, [])
+
+  useEffect(() => {
+    alive.current = true
+    openCamera(settings.preferredCameraId)
+    let wakeLock: WakeLockSentinel | undefined
+    navigator.wakeLock?.request('screen').then((w) => (wakeLock = w)).catch(() => undefined)
+    return () => {
+      alive.current = false
+      stopStream(streamRef.current)
+      wakeLock?.release().catch(() => undefined)
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => undefined)
+    }
+    // Only on mount; camera switches call openCamera directly.
+  }, [])
+
+  // Re-attach the stream if the <video> element remounts between phases.
+  useEffect(() => {
+    if (videoRef.current && streamRef.current && videoRef.current.srcObject !== streamRef.current) {
+      videoRef.current.srcObject = streamRef.current
+      videoRef.current.play().catch(() => undefined)
+    }
+  })
+
+  // ---- capture sequence --------------------------------------------------
+  async function shoot(indices: number[], s: Session) {
+    setPhase('shooting')
+    setError(undefined)
+    for (const [k, idx] of indices.entries()) {
+      if (!alive.current) return
+      setCurrent(idx)
+      for (let c = settings.countdownSeconds; c > 0; c--) {
+        setCount(c)
+        await wait(1000)
+        if (!alive.current) return
+      }
+      setCount(null)
+      try {
+        const frame = await captureFrame(videoRef.current!, mirror)
+        setFlash(true)
+        setTimeout(() => setFlash(false), 250)
+        const slot = template.slots[idx]
+        const saved = await savePhoto(s.id, slot.id, idx, frame)
+        setShots((prev) => {
+          const next = [...prev]
+          next[idx] = saved
+          return next
+        })
+      } catch (e) {
+        setError(describeError(e))
+        setPhase('review')
+        return
+      }
+      if (k < indices.length - 1) await wait(Math.max(800, settings.intervalSeconds * 1000))
+    }
+    await wait(600)
+    if (!alive.current) return
+    if (settings.guestPreview) setPhase('review')
+    else await compose(s)
+  }
+
+  async function start() {
+    document.documentElement.requestFullscreen?.().catch(() => undefined)
+    try {
+      const s = await createSession(event.id, template.id)
+      setSession(s)
+      setShots([])
+      setRetakes(Array(total).fill(0))
+      setOutput(undefined)
+      await shoot(
+        Array.from({ length: total }, (_, i) => i),
+        s,
+      )
+    } catch (e) {
+      setError(describeError(e))
+      setPhase('ready')
+    }
+  }
+
+  async function retake(idx: number) {
+    if (!session) return
+    setRetakes((r) => r.map((n, i) => (i === idx ? n + 1 : n)))
+    await shoot([idx], session)
+  }
+
+  async function compose(s: Session = session!) {
+    setPhase('composing')
+    try {
+      const out = await finalizeSession(s, template)
+      setOutput(out)
+      setPhase('result')
+      if (settings.autoPrintOnAccept) {
+        await sendOutput(out, s, template, settings, settings.defaultPrintMode, settings.defaultCopies, event.name)
+      }
+    } catch (e) {
+      setError(describeError(e))
+      setPhase('review')
+    }
+  }
+
+  function finish() {
+    setSession(undefined)
+    setShots([])
+    setOutput(undefined)
+    setPhase('ready')
+  }
+
+  async function exit() {
+    if (session && phase !== 'result') {
+      await db.sessions.update(session.id, { status: 'abandoned' })
+    }
+    navigate('/')
+  }
+
+  const photosBySlot = useMemo(
+    () => Object.fromEntries(shots.flatMap((p) => (p ? [[p.slotId, p.blob]] : []))),
+    [shots],
+  )
+  const canRetake = (i: number) => settings.retakeLimit === 0 || (retakes[i] ?? 0) < settings.retakeLimit
+  const showVideo = phase === 'ready' || phase === 'shooting'
+
+  return (
+    <div className="fixed inset-0 overflow-hidden bg-slate-950 text-white select-none">
+      {/* live camera */}
+      <video
+        ref={videoRef}
+        playsInline
+        muted
+        autoPlay
+        className={`absolute inset-0 h-full w-full object-cover transition-opacity ${showVideo ? 'opacity-100' : 'opacity-0'} ${phase === 'ready' ? 'brightness-50' : ''}`}
+        style={{ transform: mirror ? 'scaleX(-1)' : undefined }}
+      />
+      {flash && <div className="pointer-events-none absolute inset-0 z-40 bg-white" />}
+
+      {/* exit */}
+      <button
+        className="absolute top-3 left-3 z-30 min-h-12 min-w-12 rounded-full bg-black/30 px-3 text-sm text-white/60"
+        onClick={() => (settings.adminPin ? setExitOpen(true) : exit())}
+        aria-label="Exit booth"
+      >
+        ✕ Exit
+      </button>
+
+      {phase === 'ready' && (
+        <div className="relative z-10 flex h-full flex-col items-center justify-center gap-6 p-6 text-center">
+          <p className="text-lg tracking-widest text-white/70 uppercase">{event.name}</p>
+          <TemplatePreview template={template} maxPx={500} className="h-[34dvh] w-auto rounded-lg shadow-2xl" />
+          {cameraError ? (
+            <div className="max-w-md rounded-2xl bg-red-950/80 p-4">
+              <p>{cameraError}</p>
+              <Button className="mt-3" onClick={() => openCamera(settings.preferredCameraId)}>
+                Retry
+              </Button>
+            </div>
+          ) : (
+            <button
+              onClick={start}
+              className="min-h-24 rounded-full bg-rose-600 px-16 text-4xl font-bold shadow-2xl shadow-rose-900/50 active:scale-95 active:bg-rose-700"
+            >
+              Tap to start
+            </button>
+          )}
+          <p className="text-white/70">
+            {total} photo{total === 1 ? '' : 's'} · {settings.countdownSeconds}-second countdown
+          </p>
+          {error && <p className="rounded-xl bg-red-950/80 px-4 py-2">{error}</p>}
+          {cameras.length > 1 && (
+            <select
+              className="min-h-12 rounded-xl bg-white/10 px-3 text-white"
+              value={settings.preferredCameraId ?? ''}
+              onChange={async (e) => {
+                await updateSettings({ preferredCameraId: e.target.value || undefined })
+                openCamera(e.target.value || undefined)
+              }}
+            >
+              <option value="" className="text-black">
+                Default camera
+              </option>
+              {cameras.map((c) => (
+                <option key={c.deviceId} value={c.deviceId} className="text-black">
+                  {c.label}
+                </option>
+              ))}
+            </select>
+          )}
+          {settings.privacyNotice && <p className="max-w-lg text-xs text-white/50">{settings.privacyNotice}</p>}
+        </div>
+      )}
+
+      {phase === 'shooting' && (
+        <>
+          <div className="absolute top-4 right-4 z-20 rounded-full bg-black/50 px-5 py-2 text-2xl font-semibold">
+            {current + 1} of {total}
+          </div>
+          {count !== null && (
+            <div className="absolute inset-0 z-20 grid place-items-center">
+              <span key={count} className="animate-ping-once text-[28vmin] font-black drop-shadow-[0_4px_24px_rgba(0,0,0,0.6)]">
+                {count}
+              </span>
+            </div>
+          )}
+          {count === null && !flash && (
+            <div className="absolute inset-x-0 bottom-28 z-20 text-center text-3xl font-semibold drop-shadow">
+              Smile!
+            </div>
+          )}
+          <ThumbStrip shots={shots} total={total} current={current} />
+        </>
+      )}
+
+      {phase === 'review' && (
+        <div className="relative z-10 flex h-full flex-col gap-4 overflow-y-auto p-6 pt-20 lg:flex-row lg:items-center lg:justify-center">
+          <TemplatePreview
+            template={template}
+            photos={photosBySlot}
+            maxPx={900}
+            className="mx-auto h-[55dvh] w-auto max-w-full shrink-0 rounded-lg shadow-2xl lg:mx-0 lg:h-[80dvh]"
+          />
+          <div className="flex flex-col gap-4 lg:w-96">
+            <h2 className="text-3xl font-bold">How does it look?</h2>
+            {error && <p className="rounded-xl bg-red-950/80 px-4 py-2">{error}</p>}
+            <div className="grid grid-cols-3 gap-3">
+              {Array.from({ length: total }, (_, i) => (
+                <ShotTile key={i} photo={shots[i]} n={i + 1}>
+                  <Button size="sm" className="w-full" disabled={!canRetake(i)} onClick={() => retake(i)}>
+                    {shots[i] ? 'Retake' : 'Take'}
+                  </Button>
+                </ShotTile>
+              ))}
+            </div>
+            <button
+              className="min-h-20 rounded-2xl bg-rose-600 text-3xl font-bold active:bg-rose-700 disabled:opacity-50"
+              disabled={shots.filter(Boolean).length < total}
+              onClick={() => compose()}
+            >
+              Looks great!
+            </button>
+          </div>
+        </div>
+      )}
+
+      {phase === 'composing' && (
+        <div className="relative z-10 grid h-full place-items-center text-2xl">Creating your print…</div>
+      )}
+
+      {phase === 'result' && output && session && (
+        <ResultView output={output}>
+          <PrintPanel output={output} session={session} template={template} eventName={event.name} dark />
+          <div className="flex flex-wrap gap-2">
+            {settings.guestPreview && (
+              <Button size="lg" variant="ghost" className="!text-white/80 hover:!bg-white/10" onClick={() => setPhase('review')}>
+                ← Retake
+              </Button>
+            )}
+            <Button size="lg" onClick={finish}>
+              Done — next guest
+            </Button>
+          </div>
+        </ResultView>
+      )}
+
+      {exitOpen && <PinPad pin={settings.adminPin} onCancel={() => setExitOpen(false)} onSuccess={exit} />}
+    </div>
+  )
+}
+
+function ResultView({ output, children }: { output: GeneratedOutput; children: ReactNode }) {
+  const url = useObjectUrl(output.blob)
+  return (
+    <div className="relative z-10 flex h-full flex-col items-center gap-6 overflow-y-auto p-6 pt-20 lg:flex-row lg:justify-center">
+      {url && (
+        <img
+          src={url}
+          alt="Your photo"
+          className="max-h-[60dvh] max-w-full rounded-lg bg-white object-contain shadow-2xl lg:max-h-[85dvh] lg:max-w-[55vw]"
+        />
+      )}
+      <div className="flex w-full max-w-md flex-col gap-4">
+        <h2 className="text-3xl font-bold">Your photo is ready!</h2>
+        {children}
+      </div>
+    </div>
+  )
+}
+
+function ShotTile({ photo, n, children }: { photo?: CapturedPhoto; n: number; children?: ReactNode }) {
+  const url = useObjectUrl(photo?.blob)
+  return (
+    <div className="space-y-2">
+      <div className="relative grid aspect-[4/3] place-items-center overflow-hidden rounded-xl bg-white/10">
+        {url ? <img src={url} alt={`Photo ${n}`} className="h-full w-full object-cover" /> : <span className="text-white/40">{n}</span>}
+        <span className="absolute top-1 left-1 rounded bg-black/60 px-1.5 text-xs">{n}</span>
+      </div>
+      {children}
+    </div>
+  )
+}
+
+function ThumbStrip({ shots, total, current }: { shots: (CapturedPhoto | undefined)[]; total: number; current: number }) {
+  return (
+    <div className="absolute inset-x-0 bottom-4 z-20 flex justify-center gap-3">
+      {Array.from({ length: total }, (_, i) => (
+        <div key={i} className={`w-20 rounded-xl ${i === current ? 'ring-4 ring-rose-500' : ''}`}>
+          <ShotTile photo={shots[i]} n={i + 1} />
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function PinPad({ pin, onCancel, onSuccess }: { pin: string; onCancel: () => void; onSuccess: () => void }) {
+  const [value, setValue] = useState('')
+  const [wrong, setWrong] = useState(false)
+  const press = (d: string) => {
+    const v = (value + d).slice(0, 12)
+    setValue(v)
+    setWrong(false)
+    if (v.length >= pin.length) {
+      if (v === pin) onSuccess()
+      else {
+        setWrong(true)
+        setValue('')
+      }
+    }
+  }
+  return (
+    <div className="absolute inset-0 z-50 grid place-items-center bg-black/80 p-4">
+      <div className="w-full max-w-xs rounded-2xl bg-white p-5 text-slate-900">
+        <p className="text-center font-semibold">Operator PIN</p>
+        <p className="my-3 text-center text-3xl tracking-[0.5em]">{'•'.repeat(value.length) || ' '}</p>
+        {wrong && <p className="mb-2 text-center text-sm text-red-600">Incorrect PIN</p>}
+        <div className="grid grid-cols-3 gap-2">
+          {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => (
+            <Button key={d} size="lg" onClick={() => press(d)}>
+              {d}
+            </Button>
+          ))}
+          <Button size="lg" variant="ghost" onClick={onCancel}>
+            Cancel
+          </Button>
+          <Button size="lg" onClick={() => press('0')}>
+            0
+          </Button>
+          <Button size="lg" variant="ghost" onClick={() => setValue((v) => v.slice(0, -1))}>
+            ⌫
+          </Button>
+        </div>
+      </div>
+    </div>
+  )
+}
+

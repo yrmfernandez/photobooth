@@ -1,0 +1,517 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useNavigate, useParams } from 'react-router-dom'
+import { db } from '../db/database'
+import { useObjectUrl } from '../db/hooks'
+import { PhotoSlotEditor } from '../components/PhotoSlotEditor'
+import { Alert, Button, Card, Field, inputClass, PageHeader } from '../components/ui'
+import { detectOpenings, importDesign, ImageImportError } from '../services/imageImportService'
+import type { DesignMode, PhotoSlot, Template, Units } from '../types'
+import { clampSlot } from '../utils/geometry'
+import { describeError, uid } from '../utils/misc'
+import {
+  DEFAULT_DPI,
+  formatProfile,
+  fromInches,
+  getPreset,
+  PRESET_PROFILES,
+  profilePixels,
+  toInches,
+} from '../utils/printProfiles'
+import { LAYOUT_PRESETS, makeSlot } from '../utils/slotLayouts'
+
+export function newTemplate(): Template {
+  const profile = { ...getPreset('4r-portrait')! }
+  return {
+    id: uid(),
+    name: 'Untitled design',
+    designMode: 'none',
+    backgroundColor: '#ffffff',
+    profile,
+    slots: LAYOUT_PRESETS[1].build(profile.widthIn, profile.heightIn),
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  }
+}
+
+export function TemplateEditorPage() {
+  const { id } = useParams()
+  const navigate = useNavigate()
+  const [draft, setDraft] = useState<Template>()
+  const [selectedId, setSelectedId] = useState<string>()
+  const [message, setMessage] = useState<{ kind: 'error' | 'ok' | 'warn' | 'info'; text: string }>()
+  const [busy, setBusy] = useState(false)
+  const [units, setUnits] = useState<Units>('in')
+  const [sample, setSample] = useState<Blob>()
+  const [dirty, setDirty] = useState(false)
+  const designInput = useRef<HTMLInputElement>(null)
+  const sampleInput = useRef<HTMLInputElement>(null)
+  const designUrl = useObjectUrl(draft?.design)
+
+  useEffect(() => {
+    if (!id || id === 'new') {
+      setDraft(newTemplate())
+      return
+    }
+    db.templates.get(id).then((t) => {
+      if (t) setDraft(t)
+      else setMessage({ kind: 'error', text: 'This design no longer exists.' })
+    })
+  }, [id])
+
+  const slotKey = draft?.slots.map((s) => s.id).join() ?? ''
+  const samplePhotos = useMemo(
+    () => (sample && slotKey ? Object.fromEntries(slotKey.split(',').map((id) => [id, sample])) : undefined),
+    [sample, slotKey],
+  )
+
+  if (!draft) {
+    return message ? <Alert kind="error">{message.text}</Alert> : <p className="text-slate-500">Loading…</p>
+  }
+
+  const update = (patch: Partial<Template>) => {
+    setDraft((d) => (d ? { ...d, ...patch } : d))
+    setDirty(true)
+  }
+  const setSlots = (slots: PhotoSlot[]) => update({ slots })
+  const selected = draft.slots.find((s) => s.id === selectedId)
+  const updateSelected = (patch: Partial<PhotoSlot>) =>
+    selected && setSlots(draft.slots.map((s) => (s.id === selected.id ? clampSlot({ ...s, ...patch }) : s)))
+
+  const { width: pxW, height: pxH } = profilePixels(draft.profile)
+  const designAspect = draft.designWidth && draft.designHeight ? draft.designWidth / draft.designHeight : undefined
+  const aspectMismatch = designAspect && draft.designMode !== 'none' && Math.abs(designAspect / (pxW / pxH) - 1) > 0.02
+
+  async function onDesignFile(file: File | undefined) {
+    if (!file) return
+    setBusy(true)
+    setMessage(undefined)
+    try {
+      const img = await importDesign(file)
+      const patch: Partial<Template> = {
+        design: img.blob,
+        designWidth: img.width,
+        designHeight: img.height,
+        designMode: img.hasTransparency ? 'overlay' : 'background',
+      }
+      if (draft!.name === 'Untitled design') patch.name = file.name.replace(/\.[^.]+$/, '')
+      // Pick the preset whose orientation matches the design.
+      const ratio = img.width / img.height
+      const match = PRESET_PROFILES.find((p) => Math.abs(p.widthIn / p.heightIn / ratio - 1) < 0.02)
+      if (match) patch.profile = { ...match, dpi: draft!.profile.dpi }
+      update(patch)
+      setMessage({
+        kind: 'ok',
+        text: img.hasTransparency
+          ? 'Transparent PNG detected — set to Overlay mode. Tap "Detect openings" to place slots automatically.'
+          : 'Design loaded as a background. Place photo slots over it.',
+      })
+    } catch (e) {
+      setMessage({ kind: 'error', text: e instanceof ImageImportError ? e.message : describeError(e) })
+    } finally {
+      setBusy(false)
+      if (designInput.current) designInput.current.value = ''
+    }
+  }
+
+  async function onDetect() {
+    if (!draft?.design) return
+    setBusy(true)
+    try {
+      const rects = await detectOpenings(draft.design)
+      if (!rects.length) {
+        setMessage({ kind: 'warn', text: 'No transparent openings were found. Add slots manually instead.' })
+      } else {
+        // Overlap slightly behind the frame so no gap shows at the edges.
+        const bleed = 0.004
+        setSlots(
+          rects.map((r, i) =>
+            clampSlot(
+              makeSlot({ x: r.x - bleed, y: r.y - bleed, width: r.width + 2 * bleed, height: r.height + 2 * bleed }, i),
+            ),
+          ),
+        )
+        setMessage({ kind: 'ok', text: `Found ${rects.length} opening${rects.length > 1 ? 's' : ''}. Check alignment in the preview.` })
+      }
+    } catch (e) {
+      setMessage({ kind: 'error', text: describeError(e) })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function onSave() {
+    if (!draft) return
+    if (!draft.name.trim()) return setMessage({ kind: 'error', text: 'Please give the design a name.' })
+    if (!draft.slots.length) return setMessage({ kind: 'error', text: 'Add at least one photo slot.' })
+    setBusy(true)
+    try {
+      await db.templates.put({ ...draft, name: draft.name.trim(), updatedAt: Date.now() })
+      setDirty(false)
+      navigate('/templates')
+    } catch (e) {
+      setMessage({ kind: 'error', text: describeError(e) })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  function setProfileKey(key: string) {
+    const p = key === 'custom' ? { ...draft!.profile, key: 'custom', name: 'Custom' } : { ...getPreset(key)!, dpi: draft!.profile.dpi }
+    update({ profile: p })
+  }
+
+  function matchDesignAspect() {
+    if (!designAspect) return
+    const w = draft!.profile.widthIn
+    update({ profile: { ...draft!.profile, key: 'custom', name: 'Custom', heightIn: +(w / designAspect).toFixed(3) } })
+  }
+
+  function addSlot() {
+    const s = makeSlot({ x: 0.3, y: 0.3, width: 0.4, height: 0.3 }, draft!.slots.length)
+    setSlots([...draft!.slots, s])
+    setSelectedId(s.id)
+  }
+
+  function moveSlot(dir: -1 | 1) {
+    if (!selected) return
+    const idx = draft!.slots.findIndex((s) => s.id === selected.id)
+    const j = idx + dir
+    if (j < 0 || j >= draft!.slots.length) return
+    const slots = [...draft!.slots]
+    ;[slots[idx], slots[j]] = [slots[j], slots[idx]]
+    setSlots(slots.map((s, i) => ({ ...s, zIndex: i })))
+  }
+
+  const pct = (v: number) => +(v * 100).toFixed(1)
+
+  return (
+    <div>
+      <PageHeader
+        title={id === 'new' ? 'New design' : 'Edit design'}
+        subtitle={formatProfile(draft.profile)}
+        actions={
+          <>
+            <Button
+              onClick={() => {
+                if (!dirty || confirm('Discard unsaved changes?')) navigate('/templates')
+              }}
+            >
+              Cancel
+            </Button>
+            <Button variant="primary" onClick={onSave} disabled={busy}>
+              Save design
+            </Button>
+          </>
+        }
+      />
+      {message && (
+        <div className="mb-4">
+          <Alert kind={message.kind}>{message.text}</Alert>
+        </div>
+      )}
+
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_360px]">
+        <Card className="self-start">
+          <PhotoSlotEditor
+            template={draft}
+            samplePhotos={samplePhotos}
+            selectedId={selectedId}
+            onSelect={setSelectedId}
+            onChange={setSlots}
+          />
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <Button size="sm" onClick={addSlot}>
+              + Add slot
+            </Button>
+            {draft.design && draft.designMode === 'overlay' && (
+              <Button size="sm" onClick={onDetect} disabled={busy}>
+                Detect openings
+              </Button>
+            )}
+            <select
+              className={`${inputClass} !min-h-10 !w-auto text-sm`}
+              value=""
+              onChange={(e) => {
+                const p = LAYOUT_PRESETS.find((x) => x.key === e.target.value)
+                if (p && (!draft.slots.length || confirm('Replace all slots with this layout?'))) {
+                  setSlots(p.build(draft.profile.widthIn, draft.profile.heightIn))
+                  setSelectedId(undefined)
+                }
+              }}
+            >
+              <option value="">Quick layout…</option>
+              {LAYOUT_PRESETS.map((p) => (
+                <option key={p.key} value={p.key}>
+                  {p.label}
+                </option>
+              ))}
+            </select>
+            <Button size="sm" variant="ghost" onClick={() => sampleInput.current?.click()}>
+              {sample ? 'Change sample photo' : 'Use my sample photo'}
+            </Button>
+            {sample && (
+              <Button size="sm" variant="ghost" onClick={() => setSample(undefined)}>
+                Clear sample
+              </Button>
+            )}
+            <input
+              ref={sampleInput}
+              type="file"
+              accept="image/png,image/jpeg"
+              hidden
+              onChange={(e) => setSample(e.target.files?.[0])}
+            />
+          </div>
+          <p className="mt-2 text-xs text-slate-500">
+            Drag a slot to move it; drag the round corner handles to resize. The preview uses the same renderer as the
+            final print.
+          </p>
+        </Card>
+
+        <div className="space-y-4">
+          {selected ? (
+            <Card>
+              <div className="mb-3 flex items-center justify-between">
+                <h2 className="font-semibold">Slot {draft.slots.indexOf(selected) + 1}</h2>
+                <Button size="sm" variant="ghost" onClick={() => setSelectedId(undefined)}>
+                  Done
+                </Button>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                {(['x', 'y', 'width', 'height'] as const).map((k) => (
+                  <Field key={k} label={`${k === 'x' ? 'Left' : k === 'y' ? 'Top' : k[0].toUpperCase() + k.slice(1)} (%)`}>
+                    <input
+                      type="number"
+                      step="0.1"
+                      className={inputClass}
+                      value={pct(selected[k])}
+                      onChange={(e) => updateSelected({ [k]: (parseFloat(e.target.value) || 0) / 100 })}
+                    />
+                  </Field>
+                ))}
+                <Field label="Rotation (°)">
+                  <input
+                    type="number"
+                    step="1"
+                    className={inputClass}
+                    value={selected.rotation}
+                    onChange={(e) => updateSelected({ rotation: parseFloat(e.target.value) || 0 })}
+                  />
+                </Field>
+                <Field label="Fit">
+                  <select
+                    className={inputClass}
+                    value={selected.fitMode}
+                    onChange={(e) => updateSelected({ fitMode: e.target.value as PhotoSlot['fitMode'] })}
+                  >
+                    <option value="cover">Fill &amp; crop</option>
+                    <option value="contain">Fit whole photo</option>
+                  </select>
+                </Field>
+                <Field label="Crop horizontal">
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    className="w-full accent-rose-600"
+                    value={selected.cropX}
+                    onChange={(e) => updateSelected({ cropX: +e.target.value })}
+                  />
+                </Field>
+                <Field label="Crop vertical">
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    className="w-full accent-rose-600"
+                    value={selected.cropY}
+                    onChange={(e) => updateSelected({ cropY: +e.target.value })}
+                  />
+                </Field>
+              </div>
+              <p className="mt-2 text-xs text-slate-500">
+                {Math.round(selected.width * pxW)}×{Math.round(selected.height * pxH)}px at print size
+              </p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <Button size="sm" onClick={() => moveSlot(-1)}>
+                  ↑ Earlier
+                </Button>
+                <Button size="sm" onClick={() => moveSlot(1)}>
+                  ↓ Later
+                </Button>
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    const c = clampSlot({ ...selected, id: makeSlot(selected).id, x: selected.x + 0.03, y: selected.y + 0.03, zIndex: draft.slots.length })
+                    setSlots([...draft.slots, c])
+                    setSelectedId(c.id)
+                  }}
+                >
+                  Duplicate
+                </Button>
+                <Button
+                  size="sm"
+                  variant="danger"
+                  onClick={() => {
+                    setSlots(draft.slots.filter((s) => s.id !== selected.id))
+                    setSelectedId(undefined)
+                  }}
+                >
+                  Delete
+                </Button>
+              </div>
+              <p className="mt-2 text-xs text-slate-500">Slot order = capture order (photo 1 goes into slot 1).</p>
+            </Card>
+          ) : null}
+
+          <Card>
+            <h2 className="mb-3 font-semibold">Design</h2>
+            <div className="space-y-3">
+              <Field label="Name">
+                <input className={inputClass} value={draft.name} onChange={(e) => update({ name: e.target.value })} />
+              </Field>
+              <div className="flex items-center gap-3">
+                {designUrl && (
+                  <img
+                    src={designUrl}
+                    alt=""
+                    className="h-16 w-16 rounded-lg border border-slate-200 bg-[repeating-conic-gradient(#e2e8f0_0_25%,#fff_0_50%)] bg-[length:12px_12px] object-contain"
+                  />
+                )}
+                <Button onClick={() => designInput.current?.click()} disabled={busy}>
+                  {draft.design ? 'Replace image' : 'Upload PNG/JPG'}
+                </Button>
+                {draft.design && (
+                  <Button
+                    variant="ghost"
+                    onClick={() =>
+                      update({ design: undefined, designWidth: undefined, designHeight: undefined, designMode: 'none' })
+                    }
+                  >
+                    Remove
+                  </Button>
+                )}
+                <input
+                  ref={designInput}
+                  type="file"
+                  accept="image/png,image/jpeg"
+                  hidden
+                  onChange={(e) => onDesignFile(e.target.files?.[0])}
+                />
+              </div>
+              {draft.design && (
+                <Field
+                  label="How is the design used?"
+                  hint={
+                    draft.designMode === 'overlay'
+                      ? 'Photos are drawn underneath; transparent areas of the PNG reveal them.'
+                      : 'Photos are drawn on top of the design.'
+                  }
+                >
+                  <select
+                    className={inputClass}
+                    value={draft.designMode}
+                    onChange={(e) => update({ designMode: e.target.value as DesignMode })}
+                  >
+                    <option value="background">Background (photos on top)</option>
+                    <option value="overlay">Overlay frame (photos underneath)</option>
+                  </select>
+                </Field>
+              )}
+              <Field label="Background colour" hint="Shown behind everything and in empty areas.">
+                <input
+                  type="color"
+                  className="h-12 w-24 rounded-lg border border-slate-300"
+                  value={draft.backgroundColor}
+                  onChange={(e) => update({ backgroundColor: e.target.value })}
+                />
+              </Field>
+            </div>
+          </Card>
+
+          <Card>
+            <h2 className="mb-3 font-semibold">Print size</h2>
+            <div className="space-y-3">
+              <Field label="Profile">
+                <select className={inputClass} value={draft.profile.key} onChange={(e) => setProfileKey(e.target.value)}>
+                  {PRESET_PROFILES.map((p) => (
+                    <option key={p.key} value={p.key}>
+                      {p.name}
+                    </option>
+                  ))}
+                  <option value="custom">Custom size…</option>
+                </select>
+              </Field>
+              {draft.profile.key === 'custom' && (
+                <div className="grid grid-cols-3 gap-2">
+                  <Field label={`Width (${units})`}>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0.5"
+                      className={inputClass}
+                      value={+fromInches(draft.profile.widthIn, units).toFixed(2)}
+                      onChange={(e) =>
+                        update({ profile: { ...draft.profile, widthIn: Math.max(0.5, toInches(+e.target.value || 0, units)) } })
+                      }
+                    />
+                  </Field>
+                  <Field label={`Height (${units})`}>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0.5"
+                      className={inputClass}
+                      value={+fromInches(draft.profile.heightIn, units).toFixed(2)}
+                      onChange={(e) =>
+                        update({ profile: { ...draft.profile, heightIn: Math.max(0.5, toInches(+e.target.value || 0, units)) } })
+                      }
+                    />
+                  </Field>
+                  <Field label="Units">
+                    <select className={inputClass} value={units} onChange={(e) => setUnits(e.target.value as Units)}>
+                      <option value="in">in</option>
+                      <option value="mm">mm</option>
+                    </select>
+                  </Field>
+                </div>
+              )}
+              <Field label="Resolution (DPI)" hint="300 DPI is standard for photo printing.">
+                <input
+                  type="number"
+                  min={72}
+                  max={600}
+                  step={1}
+                  className={inputClass}
+                  value={draft.profile.dpi}
+                  onChange={(e) =>
+                    update({ profile: { ...draft.profile, dpi: Math.min(600, Math.max(72, +e.target.value || DEFAULT_DPI)) } })
+                  }
+                />
+              </Field>
+              <p className="text-sm text-slate-600">
+                Output: <strong>{pxW}×{pxH}px</strong>
+              </p>
+              {aspectMismatch && (
+                <Alert kind="warn">
+                  The design's shape ({draft.designWidth}×{draft.designHeight}) doesn't match this paper size, so its
+                  edges will be cropped.{' '}
+                  <button className="font-semibold underline" onClick={matchDesignAspect}>
+                    Match design shape
+                  </button>
+                </Alert>
+              )}
+              {draft.design && draft.designWidth! < pxW * 0.75 && (
+                <Alert kind="warn">
+                  The design is only {draft.designWidth}px wide; it may look soft when printed at {pxW}px.
+                </Alert>
+              )}
+            </div>
+          </Card>
+        </div>
+      </div>
+    </div>
+  )
+}
