@@ -8,6 +8,7 @@ import { OutputThumb } from '../components/OutputThumb'
 import { Alert, Button, Card, PageHeader } from '../components/ui'
 import { getStorageInfo, type StorageInfo } from '../services/storageService'
 import { formatBytes, formatDateTime } from '../utils/misc'
+import { shotCount } from '../utils/shots'
 
 export function DashboardPage() {
   const navigate = useNavigate()
@@ -49,7 +50,7 @@ export function DashboardPage() {
                 <p className="text-2xl font-semibold">{event.name}</p>
                 <p className="text-slate-500">{event.eventDate}</p>
                 <p className="mt-1 text-sm text-slate-600">
-                  {template ? `Design: ${template.name} · ${template.slots.length} photo(s)` : 'No design assigned yet.'}
+                  {template ? `Design: ${template.name} · ${shotCount(template)} photo(s)` : 'No design assigned yet.'}
                 </p>
                 <div className="mt-4 flex flex-wrap gap-2">
                   <Button variant="primary" size="lg" disabled={!ready} onClick={() => navigate('/booth')}>

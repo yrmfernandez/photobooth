@@ -1,6 +1,7 @@
 import type { Template } from '../types'
 import { fitImage } from '../utils/geometry'
 import { profilePixels } from '../utils/printProfiles'
+import { slotShot } from '../utils/shots'
 import { decodeImage, imageSize } from './imageImportService'
 
 export interface ComposeOptions {
@@ -44,7 +45,7 @@ export async function renderComposition(
   if (design && template.designMode === 'background') drawDesign(ctx, design, W, H)
 
   const slots = [...template.slots].sort((a, b) => a.zIndex - b.zIndex)
-  for (const [index, slot] of slots.entries()) {
+  for (const slot of slots) {
     const box = { x: slot.x * W, y: slot.y * H, width: slot.width * W, height: slot.height * H }
     const source = photos[slot.id]
     ctx.save()
@@ -65,7 +66,7 @@ export async function renderComposition(
       ctx.drawImage(img, src.x, src.y, src.width, src.height, dst.x, dst.y, dst.width, dst.height)
       if (source instanceof Blob && 'close' in img) img.close()
     } else if (opts.showEmptySlots) {
-      drawPlaceholder(ctx, box, index + 1)
+      drawPlaceholder(ctx, box, slotShot(template, slot) + 1)
     }
     ctx.restore()
   }

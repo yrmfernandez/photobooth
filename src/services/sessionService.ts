@@ -2,6 +2,7 @@ import { db, getSettings } from '../db/database'
 import type { CapturedPhoto, GeneratedOutput, Session, Template } from '../types'
 import { uid } from '../utils/misc'
 import { composeToBlob } from './compositionService'
+import { mapShotsToSlots } from '../utils/shots'
 
 export async function createSession(eventId: string, templateId: string): Promise<Session> {
   const session: Session = {
@@ -39,15 +40,18 @@ export async function savePhoto(
   return record
 }
 
-export async function photosBySlot(sessionId: string): Promise<Record<string, Blob>> {
+/** Original photos for a session, mapped onto every slot that shows each shot. */
+export async function photosBySlot(sessionId: string, template: Template): Promise<Record<string, Blob>> {
   const photos = await db.photos.where('sessionId').equals(sessionId).toArray()
-  return Object.fromEntries(photos.map((p) => [p.slotId, p.blob]))
+  const byShot: Blob[] = []
+  for (const p of photos) byShot[p.sequenceNo] = p.blob
+  return mapShotsToSlots(template, byShot)
 }
 
 /** Compose the final print image from stored originals and store it as the session output. */
 export async function finalizeSession(session: Session, template: Template): Promise<GeneratedOutput> {
   const settings = await getSettings()
-  const photos = await photosBySlot(session.id)
+  const photos = await photosBySlot(session.id, template)
   const { blob, width, height } = await composeToBlob(template, photos, {
     mimeType: settings.outputFormat,
     quality: settings.jpegQuality,

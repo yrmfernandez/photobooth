@@ -4,7 +4,7 @@ import { db } from '../db/database'
 import { useObjectUrl } from '../db/hooks'
 import { PhotoSlotEditor } from '../components/PhotoSlotEditor'
 import { Alert, Button, Card, Field, inputClass, PageHeader } from '../components/ui'
-import { detectOpenings, importDesign, ImageImportError } from '../services/imageImportService'
+import { detectOpenings, hexToRgb, importDesign, ImageImportError, keyOutColor } from '../services/imageImportService'
 import type { DesignMode, PhotoSlot, Template, Units } from '../types'
 import { clampSlot } from '../utils/geometry'
 import { describeError, uid } from '../utils/misc'
@@ -18,6 +18,7 @@ import {
   toInches,
 } from '../utils/printProfiles'
 import { LAYOUT_PRESETS, makeSlot } from '../utils/slotLayouts'
+import { compactShots, repeatAcrossStrips, shotCount, slotShot, uniquePhotos } from '../utils/shots'
 
 export function newTemplate(): Template {
   const profile = { ...getPreset('4r-portrait')! }
@@ -43,6 +44,8 @@ export function TemplateEditorPage() {
   const [units, setUnits] = useState<Units>('in')
   const [sample, setSample] = useState<Blob>()
   const [dirty, setDirty] = useState(false)
+  const [keyColor, setKeyColor] = useState('#00ff00')
+  const [keyTolerance, setKeyTolerance] = useState(60)
   const designInput = useRef<HTMLInputElement>(null)
   const sampleInput = useRef<HTMLInputElement>(null)
   const designUrl = useObjectUrl(draft?.design)
@@ -72,7 +75,9 @@ export function TemplateEditorPage() {
     setDraft((d) => (d ? { ...d, ...patch } : d))
     setDirty(true)
   }
-  const setSlots = (slots: PhotoSlot[]) => update({ slots })
+  const setSlots = (slots: PhotoSlot[]) => update({ slots: compactShots(slots) })
+  const shots = shotCount(draft)
+  const repeating = shots < draft.slots.length
   const selected = draft.slots.find((s) => s.id === selectedId)
   const updateSelected = (patch: Partial<PhotoSlot>) =>
     selected && setSlots(draft.slots.map((s) => (s.id === selected.id ? clampSlot({ ...s, ...patch }) : s)))
@@ -103,7 +108,7 @@ export function TemplateEditorPage() {
         kind: 'ok',
         text: img.hasTransparency
           ? 'Transparent PNG detected — set to Overlay mode. Tap "Detect openings" to place slots automatically.'
-          : 'Design loaded as a background. Place photo slots over it.',
+          : 'Design loaded as a background. If the photo areas are filled with a flat colour (e.g. green), use "Make a colour transparent" below so stickers can sit on top of the photos.',
       })
     } catch (e) {
       setMessage({ kind: 'error', text: e instanceof ImageImportError ? e.message : describeError(e) })
@@ -123,15 +128,42 @@ export function TemplateEditorPage() {
       } else {
         // Overlap slightly behind the frame so no gap shows at the edges.
         const bleed = 0.004
-        setSlots(
-          rects.map((r, i) =>
-            clampSlot(
-              makeSlot({ x: r.x - bleed, y: r.y - bleed, width: r.width + 2 * bleed, height: r.height + 2 * bleed }, i),
-            ),
+        const found = rects.map((r, i) =>
+          clampSlot(
+            makeSlot({ x: r.x - bleed, y: r.y - bleed, width: r.width + 2 * bleed, height: r.height + 2 * bleed }, i),
           ),
         )
-        setMessage({ kind: 'ok', text: `Found ${rects.length} opening${rects.length > 1 ? 's' : ''}. Check alignment in the preview.` })
+        const paired = repeatAcrossStrips(found)
+        setSlots(paired ?? found)
+        setSelectedId(undefined)
+        setMessage({
+          kind: 'ok',
+          text: paired
+            ? `Found ${rects.length} openings in ${rects.length / shotCount({ slots: paired })} matching strips. Guests take ${shotCount({ slots: paired })} photos and each one is printed in every strip. Check alignment in the preview.`
+            : `Found ${rects.length} opening${rects.length > 1 ? 's' : ''}. Check alignment in the preview.`,
+        })
       }
+    } catch (e) {
+      setMessage({ kind: 'error', text: describeError(e) })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function onKeyOut() {
+    if (!draft?.design) return
+    setBusy(true)
+    try {
+      const { blob, transparentRatio } = await keyOutColor(draft.design, hexToRgb(keyColor), keyTolerance)
+      if (transparentRatio < 0.01) {
+        setMessage({ kind: 'warn', text: 'Almost nothing matched that colour. Check the colour or raise the tolerance.' })
+        return
+      }
+      update({ design: blob, designMode: 'overlay' })
+      setMessage({
+        kind: 'ok',
+        text: `${Math.round(transparentRatio * 100)}% of the design is now transparent and set to Overlay mode. Tap "Detect openings" to place the photo spots.`,
+      })
     } catch (e) {
       setMessage({ kind: 'error', text: describeError(e) })
     } finally {
@@ -168,6 +200,7 @@ export function TemplateEditorPage() {
 
   function addSlot() {
     const s = makeSlot({ x: 0.3, y: 0.3, width: 0.4, height: 0.3 }, draft!.slots.length)
+    if (repeating) s.photoIndex = shots
     setSlots([...draft!.slots, s])
     setSelectedId(s.id)
   }
@@ -228,6 +261,23 @@ export function TemplateEditorPage() {
                 Detect openings
               </Button>
             )}
+            {draft.slots.length > 1 && (
+              <Button
+                size="sm"
+                onClick={() => {
+                  if (repeating) return setSlots(uniquePhotos(draft.slots))
+                  const paired = repeatAcrossStrips(draft.slots)
+                  if (paired) setSlots(paired)
+                  else
+                    setMessage({
+                      kind: 'warn',
+                      text: 'Couldn\'t find matching side-by-side strips. Set "Photo #" on each spot instead.',
+                    })
+                }}
+              >
+                {repeating ? 'Each spot its own photo' : 'Same photos in each strip'}
+              </Button>
+            )}
             <select
               className={`${inputClass} !min-h-10 !w-auto text-sm`}
               value=""
@@ -264,7 +314,11 @@ export function TemplateEditorPage() {
           </div>
           <p className="mt-2 text-xs text-slate-500">
             Drag a slot to move it; drag the round corner handles to resize. The preview uses the same renderer as the
-            final print.
+            final print.{' '}
+            <strong>
+              Guests take {shots} photo{shots === 1 ? '' : 's'}
+              {repeating ? `, shown in ${draft.slots.length} spots` : ''}.
+            </strong>
           </p>
         </Card>
 
@@ -272,7 +326,7 @@ export function TemplateEditorPage() {
           {selected ? (
             <Card>
               <div className="mb-3 flex items-center justify-between">
-                <h2 className="font-semibold">Slot {draft.slots.indexOf(selected) + 1}</h2>
+                <h2 className="font-semibold">Spot showing photo {slotShot(draft, selected) + 1}</h2>
                 <Button size="sm" variant="ghost" onClick={() => setSelectedId(undefined)}>
                   Done
                 </Button>
@@ -289,6 +343,23 @@ export function TemplateEditorPage() {
                     />
                   </Field>
                 ))}
+                <Field label="Photo #" hint="Spots with the same number show the same photo.">
+                  <select
+                    className={inputClass}
+                    value={slotShot(draft, selected)}
+                    onChange={(e) => {
+                      // Make every slot's index explicit before changing one.
+                      const explicit = draft.slots.map((s) => ({ ...s, photoIndex: slotShot(draft, s) }))
+                      setSlots(explicit.map((s) => (s.id === selected.id ? { ...s, photoIndex: +e.target.value } : s)))
+                    }}
+                  >
+                    {Array.from({ length: Math.min(draft.slots.length, shots + 1) }, (_, i) => (
+                      <option key={i} value={i}>
+                        Photo {i + 1}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
                 <Field label="Rotation (°)">
                   <input
                     type="number"
@@ -362,7 +433,7 @@ export function TemplateEditorPage() {
                   Delete
                 </Button>
               </div>
-              <p className="mt-2 text-xs text-slate-500">Slot order = capture order (photo 1 goes into slot 1).</p>
+              <p className="mt-2 text-xs text-slate-500">Photo 1 is the first picture taken, photo 2 the second, and so on.</p>
             </Card>
           ) : null}
 
@@ -419,6 +490,40 @@ export function TemplateEditorPage() {
                     <option value="overlay">Overlay frame (photos underneath)</option>
                   </select>
                 </Field>
+              )}
+              {draft.design && (
+                <details className="rounded-xl border border-slate-200 p-3" open={draft.designMode === 'background'}>
+                  <summary className="cursor-pointer font-medium text-slate-800">Make a colour transparent</summary>
+                  <p className="mt-2 text-xs text-slate-500">
+                    For designs without transparency (e.g. Canva Free): fill each photo area with one flat colour that
+                    isn't used elsewhere — bright green #00FF00 works well — export as PNG, upload, then remove that
+                    colour here. Stickers on top of the photo areas stay on top.
+                  </p>
+                  <div className="mt-3 flex flex-wrap items-end gap-3">
+                    <Field label="Colour">
+                      <input
+                        type="color"
+                        className="h-12 w-20 rounded-lg border border-slate-300"
+                        value={keyColor}
+                        onChange={(e) => setKeyColor(e.target.value)}
+                      />
+                    </Field>
+                    <Field label={`Tolerance (${keyTolerance})`}>
+                      <input
+                        type="range"
+                        min={10}
+                        max={150}
+                        step={5}
+                        className="w-36 accent-rose-600"
+                        value={keyTolerance}
+                        onChange={(e) => setKeyTolerance(+e.target.value)}
+                      />
+                    </Field>
+                    <Button onClick={onKeyOut} disabled={busy}>
+                      Remove colour
+                    </Button>
+                  </div>
+                </details>
               )}
               <Field label="Background colour" hint="Shown behind everything and in empty areas.">
                 <input

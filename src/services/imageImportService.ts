@@ -107,7 +107,76 @@ function detectTransparency(img: CanvasImageSource, width: number, height: numbe
 export async function detectOpenings(blob: Blob): Promise<Rect[]> {
   const img = await decodeImage(blob)
   const { width, height } = imageSize(img)
-  const { alpha, w, h } = sampleAlpha(img, width, height, 300)
+  // Fine enough that thin gaps between neighbouring photo openings stay separate.
+  const { alpha, w, h } = sampleAlpha(img, width, height, 700)
   if ('close' in img) img.close()
   return findTransparentRegions(alpha, w, h, { minAreaRatio: 0.01, maxAreaRatio: 0.9 })
+}
+
+/**
+ * Make a flat colour transparent (chroma key) — for designs exported without
+ * transparency, e.g. Canva Free with photo areas filled in bright green.
+ * Pixels close to the key colour become fully transparent; pixels in the soft
+ * band (anti-aliased sticker edges) become partly transparent with the key
+ * colour removed from them, so no green halo shows over the photos.
+ */
+export async function keyOutColor(
+  blob: Blob,
+  key: { r: number; g: number; b: number },
+  tolerance = 60,
+  softness = 60,
+): Promise<{ blob: Blob; transparentRatio: number }> {
+  const img = await decodeImage(blob)
+  const { width, height } = imageSize(img)
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = height
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!
+  ctx.drawImage(img, 0, 0)
+  if ('close' in img) img.close()
+  const data = ctx.getImageData(0, 0, width, height)
+  const transparent = keyOutPixels(data.data, key, tolerance, softness)
+  ctx.putImageData(data, 0, 0)
+  const out = await new Promise<Blob>((resolve, reject) =>
+    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Could not process the image.'))), 'image/png'),
+  )
+  canvas.width = canvas.height = 0
+  return { blob: out, transparentRatio: transparent / (width * height) }
+}
+
+/** Pure pixel routine for keyOutColor (exported for tests). Returns the count of fully transparent pixels. */
+export function keyOutPixels(
+  px: Uint8ClampedArray,
+  key: { r: number; g: number; b: number },
+  tolerance: number,
+  softness: number,
+): number {
+  let transparent = 0
+  for (let i = 0; i < px.length; i += 4) {
+    const dr = px[i] - key.r
+    const dg = px[i + 1] - key.g
+    const db = px[i + 2] - key.b
+    const dist = Math.sqrt(dr * dr + dg * dg + db * db)
+    if (dist <= tolerance) {
+      px[i + 3] = 0
+      transparent++
+    } else if (dist < tolerance + softness) {
+      const a = (dist - tolerance) / softness // 0 = key colour, 1 = foreground
+      // Un-mix: pixel = a·fg + (1−a)·key  →  fg = (pixel − (1−a)·key) / a
+      px[i] = clamp255((px[i] - (1 - a) * key.r) / a)
+      px[i + 1] = clamp255((px[i + 1] - (1 - a) * key.g) / a)
+      px[i + 2] = clamp255((px[i + 2] - (1 - a) * key.b) / a)
+      px[i + 3] = Math.round(px[i + 3] * a)
+    }
+  }
+  return transparent
+}
+
+function clamp255(v: number): number {
+  return v < 0 ? 0 : v > 255 ? 255 : Math.round(v)
+}
+
+export function hexToRgb(hex: string): { r: number; g: number; b: number } {
+  const n = parseInt(hex.replace('#', ''), 16)
+  return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 }
 }

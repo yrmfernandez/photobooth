@@ -8,6 +8,7 @@ import { exportBackup } from '../services/backupService'
 import { downloadBlob } from '../services/printService'
 import type { BoothEvent } from '../types'
 import { describeError, safeFileName, todayIso, uid } from '../utils/misc'
+import { shotCount } from '../utils/shots'
 
 function emptyEvent(): BoothEvent {
   return { id: uid(), name: '', eventDate: todayIso(), notes: '', status: 'active', createdAt: Date.now() }
@@ -182,7 +183,7 @@ export function EventsPage() {
                 <option value="">— Choose a design —</option>
                 {templates?.map((t) => (
                   <option key={t.id} value={t.id}>
-                    {t.name} ({t.slots.length} photo{t.slots.length === 1 ? '' : 's'})
+                    {t.name} ({shotCount(t)} photo{shotCount(t) === 1 ? '' : 's'})
                   </option>
                 ))}
               </select>

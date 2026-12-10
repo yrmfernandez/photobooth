@@ -16,6 +16,7 @@ import {
 import { createSession, finalizeSession, savePhoto } from '../services/sessionService'
 import type { BoothEvent, CapturedPhoto, GeneratedOutput, Session, Template } from '../types'
 import { describeError, wait } from '../utils/misc'
+import { mapShotsToSlots, shotCount, slotShot } from '../utils/shots'
 
 type Phase = 'ready' | 'shooting' | 'review' | 'composing' | 'result'
 
@@ -73,7 +74,7 @@ function Booth({ event, template }: { event: BoothEvent; template: Template }) {
   const [output, setOutput] = useState<GeneratedOutput>()
   const [error, setError] = useState<string>()
   const [exitOpen, setExitOpen] = useState(false)
-  const total = template.slots.length
+  const total = shotCount(template)
   const mirror = settings.mirror
 
   // ---- camera lifecycle --------------------------------------------------
@@ -134,7 +135,7 @@ function Booth({ event, template }: { event: BoothEvent; template: Template }) {
         const frame = await captureFrame(videoRef.current!, mirror)
         setFlash(true)
         setTimeout(() => setFlash(false), 250)
-        const slot = template.slots[idx]
+        const slot = template.slots.find((sl) => slotShot(template, sl) === idx) ?? template.slots[0]
         const saved = await savePhoto(s.id, slot.id, idx, frame)
         setShots((prev) => {
           const next = [...prev]
@@ -207,10 +208,7 @@ function Booth({ event, template }: { event: BoothEvent; template: Template }) {
     navigate('/')
   }
 
-  const photosBySlot = useMemo(
-    () => Object.fromEntries(shots.flatMap((p) => (p ? [[p.slotId, p.blob]] : []))),
-    [shots],
-  )
+  const photosBySlot = useMemo(() => mapShotsToSlots(template, shots.map((p) => p?.blob)), [template, shots])
   const canRetake = (i: number) => settings.retakeLimit === 0 || (retakes[i] ?? 0) < settings.retakeLimit
   const showVideo = phase === 'ready' || phase === 'shooting'
 

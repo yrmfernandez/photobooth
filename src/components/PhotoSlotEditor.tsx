@@ -2,6 +2,7 @@ import { useRef, type PointerEvent as ReactPointerEvent } from 'react'
 import type { PhotoSlot, Template } from '../types'
 import { clampSlot } from '../utils/geometry'
 import { profilePixels } from '../utils/printProfiles'
+import { slotShot } from '../utils/shots'
 import { TemplatePreview } from './TemplatePreview'
 
 type Handle = 'move' | 'nw' | 'ne' | 'sw' | 'se'
@@ -91,7 +92,7 @@ export function PhotoSlotEditor({
     drag.current = null
   }
 
-  const ordered = template.slots.map((s, i) => ({ s, n: i + 1 }))
+  const ordered = template.slots.map((s) => ({ s, n: slotShot(template, s) + 1 }))
 
   return (
     <div

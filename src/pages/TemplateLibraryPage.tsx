@@ -6,6 +6,7 @@ import { Button, Card, EmptyState, PageHeader } from '../components/ui'
 import { formatProfile } from '../utils/printProfiles'
 import { uid } from '../utils/misc'
 import type { Template } from '../types'
+import { shotCount } from '../utils/shots'
 
 export function TemplateLibraryPage() {
   const navigate = useNavigate()
@@ -54,7 +55,8 @@ export function TemplateLibraryPage() {
             <h3 className="mt-3 truncate font-semibold">{t.name}</h3>
             <p className="text-xs text-slate-500">{formatProfile(t.profile)}</p>
             <p className="text-xs text-slate-500">
-              {t.slots.length} photo{t.slots.length === 1 ? '' : 's'} ·{' '}
+              {shotCount(t)} photo{shotCount(t) === 1 ? '' : 's'}
+              {t.slots.length !== shotCount(t) ? ` in ${t.slots.length} spots` : ''} ·{' '}
               {t.designMode === 'overlay' ? 'overlay frame' : t.designMode === 'background' ? 'background' : 'no design'}
             </p>
             <div className="mt-3 flex flex-wrap gap-2">

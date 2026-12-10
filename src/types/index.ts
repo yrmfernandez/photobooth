@@ -26,6 +26,8 @@ export interface PhotoSlot {
   cropX: number
   cropY: number
   zIndex: number
+  /** Which capture (0-based) fills this slot; several slots can repeat one shot. Defaults to slot order. */
+  photoIndex?: number
 }
 
 export interface Template {
