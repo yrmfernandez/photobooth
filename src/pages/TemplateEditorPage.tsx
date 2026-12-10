@@ -4,7 +4,7 @@ import { db } from '../db/database'
 import { useObjectUrl } from '../db/hooks'
 import { PhotoSlotEditor } from '../components/PhotoSlotEditor'
 import { Alert, Button, Card, Field, inputClass, PageHeader } from '../components/ui'
-import { detectOpenings, hexToRgb, importDesign, ImageImportError, keyOutColor } from '../services/imageImportService'
+import { detectOpenings, hexToRgb, importDesign, ImageImportError, keyOutColor, slotCoverage } from '../services/imageImportService'
 import type { DesignMode, PhotoSlot, Template, Units } from '../types'
 import { clampSlot } from '../utils/geometry'
 import { describeError, uid } from '../utils/misc'
@@ -60,6 +60,26 @@ export function TemplateEditorPage() {
       else setMessage({ kind: 'error', text: 'This design no longer exists.' })
     })
   }, [id])
+
+  // Warn when an overlay design covers photo spots (e.g. placeholder pictures left in).
+  const [covered, setCovered] = useState<number[]>([])
+  const coverKey = draft ? `${draft.designMode}|${draft.slots.map((s) => [s.x, s.y, s.width, s.height].join()).join(';')}` : ''
+  useEffect(() => {
+    if (!draft?.design || draft.designMode !== 'overlay' || !draft.slots.length) {
+      setCovered([])
+      return
+    }
+    let cancelled = false
+    const t = setTimeout(async () => {
+      const cov = await slotCoverage(draft.design!, draft.slots).catch(() => ({}) as Record<string, number>)
+      if (!cancelled) setCovered(draft.slots.flatMap((s, i) => ((cov[s.id] ?? 0) > 0.5 ? [i + 1] : [])))
+    }, 300)
+    return () => {
+      cancelled = true
+      clearTimeout(t)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft?.design, coverKey])
 
   const slotKey = draft?.slots.map((s) => s.id).join() ?? ''
   const samplePhotos = useMemo(
@@ -237,6 +257,16 @@ export function TemplateEditorPage() {
           </>
         }
       />
+      {covered.length > 0 && (
+        <div className="mb-4">
+          <Alert kind="error">
+            <strong>Photos will be hidden.</strong> The design covers photo spot{covered.length > 1 ? 's' : ''}{' '}
+            {covered.join(', ')} with solid pixels, and in Overlay mode photos are drawn underneath the design. Remove
+            the placeholder pictures in your design tool and leave those areas transparent (Canva Pro: PNG with
+            transparent background) or fill them with flat green #00FF00 and use "Make a colour transparent" below.
+          </Alert>
+        </div>
+      )}
       {message && (
         <div className="mb-4">
           <Alert kind={message.kind}>{message.text}</Alert>

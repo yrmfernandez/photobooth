@@ -180,3 +180,36 @@ export function hexToRgb(hex: string): { r: number; g: number; b: number } {
   const n = parseInt(hex.replace('#', ''), 16)
   return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 }
 }
+
+/**
+ * For overlay designs: how much of each slot the design covers with opaque
+ * pixels (0–1). A high value means the photo underneath will be hidden —
+ * usually a placeholder picture left in the design.
+ */
+export async function slotCoverage(
+  blob: Blob,
+  slots: { id: string; x: number; y: number; width: number; height: number }[],
+): Promise<Record<string, number>> {
+  const img = await decodeImage(blob)
+  const { width, height } = imageSize(img)
+  const { alpha, w, h } = sampleAlpha(img, width, height, 400)
+  if ('close' in img) img.close()
+  const out: Record<string, number> = {}
+  for (const s of slots) {
+    // Ignore a 15% margin so stickers on the corners don't count.
+    const x0 = Math.floor((s.x + s.width * 0.15) * w)
+    const x1 = Math.ceil((s.x + s.width * 0.85) * w)
+    const y0 = Math.floor((s.y + s.height * 0.15) * h)
+    const y1 = Math.ceil((s.y + s.height * 0.85) * h)
+    let opaque = 0
+    let total = 0
+    for (let y = Math.max(0, y0); y < Math.min(h, y1); y++) {
+      for (let x = Math.max(0, x0); x < Math.min(w, x1); x++) {
+        total++
+        if (alpha[y * w + x] > 200) opaque++
+      }
+    }
+    out[s.id] = total ? opaque / total : 0
+  }
+  return out
+}
