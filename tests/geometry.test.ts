@@ -72,3 +72,22 @@ describe('findTransparentRegions', () => {
     expect(findTransparentRegions(alpha, 10, 10, { minAreaRatio: 0.05 })).toHaveLength(0)
   })
 })
+
+import { cropGuideRect } from '../src/utils/geometry'
+
+describe('cropGuideRect', () => {
+  it('shows a wide strip spot as a centred band of a 4:3 camera frame', () => {
+    // 1600×1200 camera shown in a 1600×1000 view → scaled to 1333×1000, centred
+    const r = cropGuideRect(1600, 1200, 1600, 1000, 2)!
+    expect(r.width).toBeCloseTo(1333.33, 1)
+    expect(r.height).toBeCloseTo(666.67, 1)
+    expect(r.x).toBeCloseTo((1600 - 1333.33) / 2, 1)
+    expect(r.y).toBeCloseTo(1000 / 2 - 666.67 / 2, 1)
+  })
+  it('a tall spot uses full height and follows the crop focal point', () => {
+    const r = cropGuideRect(1600, 1200, 1600, 1200, 0.5, 0, 0.5)!
+    expect(r.height).toBeCloseTo(1200)
+    expect(r.width).toBeCloseTo(600)
+    expect(r.x).toBeCloseTo(0)
+  })
+})

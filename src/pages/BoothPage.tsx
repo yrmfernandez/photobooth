@@ -17,6 +17,8 @@ import { createSession, finalizeSession, savePhoto } from '../services/sessionSe
 import type { BoothEvent, CapturedPhoto, GeneratedOutput, Session, Template } from '../types'
 import { describeError, wait } from '../utils/misc'
 import { mapShotsToSlots, shotCount, slotShot } from '../utils/shots'
+import { cropGuideRect } from '../utils/geometry'
+import { profilePixels } from '../utils/printProfiles'
 
 type Phase = 'ready' | 'shooting' | 'review' | 'composing' | 'result'
 
@@ -74,6 +76,13 @@ function Booth({ event, template }: { event: BoothEvent; template: Template }) {
   const [output, setOutput] = useState<GeneratedOutput>()
   const [error, setError] = useState<string>()
   const [exitOpen, setExitOpen] = useState(false)
+  const [videoSize, setVideoSize] = useState({ w: 0, h: 0 })
+  const [viewSize, setViewSize] = useState({ w: window.innerWidth, h: window.innerHeight })
+  useEffect(() => {
+    const onResize = () => setViewSize({ w: window.innerWidth, h: window.innerHeight })
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
   const total = shotCount(template)
   const mirror = settings.mirror
 
@@ -209,6 +218,22 @@ function Booth({ event, template }: { event: BoothEvent; template: Template }) {
   }
 
   const photosBySlot = useMemo(() => mapShotsToSlots(template, shots.map((p) => p?.blob)), [template, shots])
+  // Framing guide: the part of the camera image that lands in the current photo spot.
+  const guide = useMemo(() => {
+    const slot = template.slots.find((sl) => slotShot(template, sl) === current)
+    if (!slot || slot.fitMode === 'contain') return null
+    const { width: W, height: H } = profilePixels(template.profile)
+    return cropGuideRect(
+      videoSize.w,
+      videoSize.h,
+      viewSize.w,
+      viewSize.h,
+      (slot.width * W) / (slot.height * H),
+      slot.cropX,
+      slot.cropY,
+    )
+  }, [template, current, videoSize, viewSize])
+
   const canRetake = (i: number) => settings.retakeLimit === 0 || (retakes[i] ?? 0) < settings.retakeLimit
   const showVideo = phase === 'ready' || phase === 'shooting'
 
@@ -220,7 +245,9 @@ function Booth({ event, template }: { event: BoothEvent; template: Template }) {
         playsInline
         muted
         autoPlay
-        className={`absolute inset-0 h-full w-full object-cover transition-opacity ${showVideo ? 'opacity-100' : 'opacity-0'} ${phase === 'ready' ? 'brightness-50' : ''}`}
+        onLoadedMetadata={(e) => setVideoSize({ w: e.currentTarget.videoWidth, h: e.currentTarget.videoHeight })}
+        onResize={(e) => setVideoSize({ w: e.currentTarget.videoWidth, h: e.currentTarget.videoHeight })}
+        className={`absolute inset-0 h-full w-full ${phase === 'shooting' ? 'object-contain' : 'object-cover'} transition-opacity ${showVideo ? 'opacity-100' : 'opacity-0'} ${phase === 'ready' ? 'brightness-50' : ''}`}
         style={{ transform: mirror ? 'scaleX(-1)' : undefined }}
       />
       {flash && <div className="pointer-events-none absolute inset-0 z-40 bg-white" />}
@@ -282,6 +309,22 @@ function Booth({ event, template }: { event: BoothEvent; template: Template }) {
 
       {phase === 'shooting' && (
         <>
+          {guide && (
+            <div
+              className="pointer-events-none absolute z-10 rounded-lg border-4 border-white/90 transition-all duration-300"
+              style={{
+                left: guide.x,
+                top: guide.y,
+                width: guide.width,
+                height: guide.height,
+                boxShadow: '0 0 0 9999px rgba(2,6,23,0.6)',
+              }}
+            >
+              <span className="absolute top-2 left-1/2 -translate-x-1/2 rounded-full bg-black/60 px-3 py-1 text-sm whitespace-nowrap">
+                Only this area is printed
+              </span>
+            </div>
+          )}
           <div className="absolute top-4 right-4 z-20 rounded-full bg-black/50 px-5 py-2 text-2xl font-semibold">
             {current + 1} of {total}
           </div>

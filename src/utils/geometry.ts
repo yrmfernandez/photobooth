@@ -120,3 +120,27 @@ export function findTransparentRegions(
   // Reading order: top-to-bottom, then left-to-right.
   return out.sort((a, b) => (Math.abs(a.y - b.y) > 0.05 ? a.y - b.y : a.x - b.x))
 }
+
+/**
+ * Where the printed crop of a camera frame appears on screen, when the video
+ * is shown letterboxed ("object-contain") in a view of viewW×viewH.
+ * slotAspect is the photo spot's width/height at print size; cropX/cropY its
+ * focal point. Because the on-screen preview and the saved photo are mirrored
+ * the same way, the rect needs no flipping.
+ */
+export function cropGuideRect(
+  videoW: number,
+  videoH: number,
+  viewW: number,
+  viewH: number,
+  slotAspect: number,
+  cropX = 0.5,
+  cropY = 0.5,
+): Rect | null {
+  if (!videoW || !videoH || !viewW || !viewH || !slotAspect) return null
+  const s = Math.min(viewW / videoW, viewH / videoH)
+  const ox = (viewW - videoW * s) / 2
+  const oy = (viewH - videoH * s) / 2
+  const { src } = fitImage(videoW, videoH, { x: 0, y: 0, width: slotAspect, height: 1 }, 'cover', cropX, cropY)
+  return { x: ox + src.x * s, y: oy + src.y * s, width: src.width * s, height: src.height * s }
+}
