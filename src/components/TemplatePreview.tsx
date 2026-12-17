@@ -35,7 +35,7 @@ export function TemplatePreview({
       try {
         const scale = Math.min(1, maxPx / Math.max(width, height))
         const canvas = await renderComposition(template, photos, { scale, showEmptySlots })
-        const blob = await canvasToBlob(canvas, 'image/png')
+        const blob = await canvasToBlob(canvas, 'image/jpeg', 0.9)
         canvas.width = canvas.height = 0
         if (cancelled) return
         current = URL.createObjectURL(blob)

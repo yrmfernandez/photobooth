@@ -11,6 +11,7 @@ import {
   captureFrame,
   listCameras,
   startCamera,
+  setTorch,
   stopStream,
   waitForFreshFrame,
   type CameraInfo,
@@ -20,7 +21,12 @@ import type { BoothEvent, CapturedPhoto, GeneratedOutput, Session, Template } fr
 import { describeError, wait } from '../utils/misc'
 import { mapShotsToSlots, shotCount, slotShot } from '../utils/shots'
 import { cropGuideRect } from '../utils/geometry'
+import { focalBeforeTurn, photoTurn, type Turn } from '../utils/orientation'
+import { watchOrientation } from '../services/orientationService'
 import { profilePixels } from '../utils/printProfiles'
+
+/** Time for the camera to adjust its exposure to the flash. */
+const FLASH_SETTLE_MS = 800
 
 type Phase = 'ready' | 'shooting' | 'review' | 'composing' | 'result'
 
@@ -75,6 +81,7 @@ function Booth({ event, template }: { event: BoothEvent; template: Template }) {
   const [current, setCurrent] = useState(0)
   const [count, setCount] = useState<number | null>(null)
   const [flash, setFlash] = useState(false)
+  const [lit, setLit] = useState(false)
   const [output, setOutput] = useState<GeneratedOutput>()
   const [error, setError] = useState<string>()
   const [exitOpen, setExitOpen] = useState(false)
@@ -85,6 +92,29 @@ function Booth({ event, template }: { event: BoothEvent; template: Template }) {
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
   }, [])
+  const [stage, setStage] = useState('')
+  const [turn, setTurn] = useState<Turn>(0)
+  const settingsRef = useRef(settings)
+  settingsRef.current = settings
+  const orientation = useRef<ReturnType<typeof watchOrientation>>(undefined)
+  useEffect(() => {
+    const watcher = watchOrientation(() => settingsRef.current.screenDirection)
+    orientation.current = watcher
+    const timer = setInterval(() => setTurn(currentTurn()), 500)
+    return () => {
+      clearInterval(timer)
+      watcher.stop()
+    }
+  }, [])
+  /** How far photos must be turned right now to come out upright. */
+  function currentTurn(): Turn {
+    const { photoRotation, mirror: mirrored } = settingsRef.current
+    if (photoRotation !== 'auto') return photoRotation
+    const upright = orientation.current?.uprightAngle() ?? null
+    if (upright === null) return 0
+    const facing = streamRef.current?.getVideoTracks()[0]?.getSettings().facingMode
+    return photoTurn(upright, orientation.current!.screenAngle(), !mirrored && facing !== 'environment')
+  }
   const total = shotCount(template)
   const mirror = settings.mirror
 
@@ -152,6 +182,7 @@ function Booth({ event, template }: { event: BoothEvent; template: Template }) {
   async function shoot(indices: number[], s: Session) {
     setPhase('shooting')
     setError(undefined)
+    const saves: Promise<unknown>[] = []
     for (const [k, idx] of indices.entries()) {
       if (!alive.current) return
       setCurrent(idx)
@@ -164,20 +195,40 @@ function Booth({ event, template }: { event: BoothEvent; template: Template }) {
         if (!alive.current) return
       }
       setCount(null)
+      setStage('Waiting for the camera…')
       try {
         if (!(await ensureCamera())) throw new CameraError('The camera stopped responding. Tap Take to try again.')
         if (!alive.current) return
-        const frame = await captureFrame(videoRef.current!, mirror)
-        setFlash(true)
-        setTimeout(() => setFlash(false), 250)
+        setStage('Taking the photo…')
+        const useFlash = settingsRef.current.flash
+        if (useFlash) {
+          setLit(true)
+          void setTorch(streamRef.current, true)
+          await wait(FLASH_SETTLE_MS)
+          if (!alive.current) return
+        }
+        const frame = captureFrame(videoRef.current!, mirror, currentTurn())
+        if (useFlash) {
+          setLit(false)
+          void setTorch(streamRef.current, false)
+        } else {
+          setFlash(true)
+          setTimeout(() => setFlash(false), 250)
+        }
         const slot = template.slots.find((sl) => slotShot(template, sl) === idx) ?? template.slots[0]
-        const saved = await savePhoto(s.id, slot.id, idx, frame)
+        // Show the photo straight away and store it alongside, so storage never holds up the next shot.
+        const save = savePhoto(s.id, slot.id, idx, frame)
+        save.catch(() => undefined)
+        saves.push(save)
+        const saved: CapturedPhoto = { id: `${s.id}_${idx}`, sessionId: s.id, slotId: slot.id, sequenceNo: idx, capturedAt: Date.now(), ...frame }
         setShots((prev) => {
           const next = [...prev]
           next[idx] = saved
           return next
         })
       } catch (e) {
+        setLit(false)
+        void setTorch(streamRef.current, false)
         setError(describeError(e))
         setPhase('review')
         return
@@ -185,13 +236,24 @@ function Booth({ event, template }: { event: BoothEvent; template: Template }) {
       if (k < indices.length - 1) await wait(Math.max(800, settings.intervalSeconds * 1000))
     }
     await wait(600)
+    setStage('Saving photos…')
+    try {
+      await Promise.all(saves)
+    } catch (e) {
+      setError(describeError(e))
+      setPhase('review')
+      return
+    }
     if (!alive.current) return
     if (settings.guestPreview) setPhase('review')
     else await compose(s)
   }
 
   async function start() {
-    document.documentElement.requestFullscreen?.().catch(() => undefined)
+    document.documentElement
+      .requestFullscreen?.()
+      .then(() => orientation.current?.retry())
+      .catch(() => undefined)
     try {
       const s = await createSession(event.id, template.id)
       setSession(s)
@@ -251,16 +313,19 @@ function Booth({ event, template }: { event: BoothEvent; template: Template }) {
     const slot = template.slots.find((sl) => slotShot(template, sl) === current)
     if (!slot || slot.fitMode === 'contain') return null
     const { width: W, height: H } = profilePixels(template.profile)
+    // The live image isn't turned on screen, so turn the guide instead.
+    const aspect = (slot.width * W) / (slot.height * H)
+    const focal = focalBeforeTurn(slot.cropX, slot.cropY, turn)
     return cropGuideRect(
       videoSize.w,
       videoSize.h,
       viewSize.w,
       viewSize.h,
-      (slot.width * W) / (slot.height * H),
-      slot.cropX,
-      slot.cropY,
+      turn % 180 ? 1 / aspect : aspect,
+      focal.x,
+      focal.y,
     )
-  }, [template, current, videoSize, viewSize])
+  }, [template, current, videoSize, viewSize, turn])
 
   const canRetake = (i: number) => settings.retakeLimit === 0 || (retakes[i] ?? 0) < settings.retakeLimit
   const showVideo = phase === 'ready' || phase === 'shooting'
@@ -278,6 +343,10 @@ function Booth({ event, template }: { event: BoothEvent; template: Template }) {
         className={`absolute inset-0 h-full w-full ${phase === 'shooting' ? 'object-contain' : 'object-cover'} transition-opacity ${showVideo ? 'opacity-100' : 'opacity-0'} ${phase === 'ready' ? 'brightness-50' : ''}`}
         style={{ transform: mirror ? 'scaleX(-1)' : undefined }}
       />
+      {/* Screen flash. Very slightly see-through, so the browser keeps the covered camera image running. */}
+      {lit && (
+        <div data-flash className="pointer-events-none absolute inset-0 z-40" style={{ background: 'rgba(255,255,255,0.97)' }} />
+      )}
       {flash && <div className="pointer-events-none absolute inset-0 z-40 bg-white" />}
 
       {/* exit */}
@@ -311,6 +380,14 @@ function Booth({ event, template }: { event: BoothEvent; template: Template }) {
           <p className="text-white/70">
             {total} photo{total === 1 ? '' : 's'} · {settings.countdownSeconds}-second countdown
           </p>
+          <button
+            type="button"
+            aria-pressed={settings.flash}
+            onClick={() => updateSettings({ flash: !settings.flash })}
+            className={`min-h-12 rounded-full px-6 font-medium ${settings.flash ? 'bg-white text-slate-900' : 'bg-white/10 text-white'}`}
+          >
+            ⚡ Flash {settings.flash ? 'on' : 'off'}
+          </button>
           {error && <p className="rounded-xl bg-red-950/80 px-4 py-2">{error}</p>}
           {cameras.length > 1 && (
             <select
@@ -366,6 +443,10 @@ function Booth({ event, template }: { event: BoothEvent; template: Template }) {
           {count === null && !flash && (
             <div className="absolute inset-x-0 bottom-28 z-20 text-center text-3xl font-semibold drop-shadow">
               Smile!
+              {/* Only fades in if a step takes unusually long, to show what it is waiting for. */}
+              <p key={stage} className="animate-late mt-1 text-base font-normal text-white/80">
+                {stage}
+              </p>
             </div>
           )}
           <ThumbStrip shots={shots} total={total} current={current} />

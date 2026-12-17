@@ -45,8 +45,12 @@ export function buildPrintHtml(url: string, { photo, paper, fit, copies }: Print
   const square = Math.abs(photo.widthIn - photo.heightIn) < 0.01
   // Only name a paper size when one was chosen: a fixed size makes Chrome drop choices from its dialog.
   const size = paper ? `${paper.widthIn}in ${paper.heightIn}in` : square ? 'auto' : landscape ? 'landscape' : 'portrait'
-  const upright = fit === 'fill' ? ['100vw', '100vh'] : [`${photo.widthIn}in`, `${photo.heightIn}in`]
-  const turned = fit === 'fill' ? ['100vh', '100vw'] : upright
+  const border = fit === 'margin' ? 6 : 0 // 3 mm on each side
+  const upright =
+    fit === 'actual'
+      ? [`${photo.widthIn}in`, `${photo.heightIn}in`]
+      : [`calc(100vw - ${border}mm)`, `calc(100vh - ${border}mm)`]
+  const turned = fit === 'actual' ? upright : [`calc(100vh - ${border}mm)`, `calc(100vw - ${border}mm)`]
   const sheet = `<div class="sheet"><img src="${url}" alt=""></div>`
   return `<!doctype html><html><head><title>Photobooth print</title><style>
     @page { size: ${size}; margin: 0; }

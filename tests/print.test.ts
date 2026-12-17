@@ -21,3 +21,8 @@ describe('paper', () => {
     expect(html.match(/<img/g)).toHaveLength(3)
   })
 })
+
+it('keeps a 3 mm border for printers that cannot reach the paper edge', () => {
+  const html = buildPrintHtml('x', { photo: portrait, paper: null, fit: 'margin', copies: 1 })
+  expect(html).toContain('width: calc(100vw - 6mm); height: calc(100vh - 6mm)')
+})

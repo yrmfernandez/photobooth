@@ -21,3 +21,11 @@ body {
 .animate-ping-once {
   animation: ping-once 0.9s ease-out both;
 }
+
+@keyframes late {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.animate-late {
+  animation: late 0.3s 2s both;
+}

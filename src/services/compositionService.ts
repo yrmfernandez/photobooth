@@ -1,4 +1,5 @@
 import type { Template } from '../types'
+import { encodeCanvas } from '../utils/canvas'
 import { fitImage } from '../utils/geometry'
 import { profilePixels } from '../utils/printProfiles'
 import { slotShot } from '../utils/shots'
@@ -111,10 +112,8 @@ function drawPlaceholder(
   ctx.fillText(String(n), box.x + s * 0.05, box.y + s * 0.04)
 }
 
-export function canvasToBlob(canvas: HTMLCanvasElement, type = 'image/jpeg', quality = 0.95): Promise<Blob> {
-  return new Promise((resolve, reject) =>
-    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Could not export the image.'))), type, quality),
-  )
+export async function canvasToBlob(canvas: HTMLCanvasElement, type = 'image/jpeg', quality = 0.95): Promise<Blob> {
+  return encodeCanvas(canvas, type, quality)
 }
 
 export async function composeToBlob(

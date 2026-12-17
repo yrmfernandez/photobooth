@@ -94,6 +94,7 @@ export function SettingsPage() {
                   onChange={(e) => set({ printFit: e.target.value as PrintFit })}
                 >
                   <option value="fill">Fill the paper</option>
+                  <option value="margin">Fill, with a 3 mm white border</option>
                   <option value="actual">Actual size, centred</option>
                 </select>
               </Field>
@@ -125,7 +126,7 @@ export function SettingsPage() {
                 <input
                   className={inputClass}
                   value={s.printerName}
-                  placeholder="e.g. Canon Selphy CP1500"
+                  placeholder="e.g. Epson L121"
                   onChange={(e) => set({ printerName: e.target.value })}
                 />
               </Field>
@@ -239,7 +240,42 @@ export function SettingsPage() {
                   ))}
                 </select>
               </Field>
+              <Field label="Booth screen direction">
+                <select
+                  className={inputClass}
+                  value={s.screenDirection}
+                  onChange={(e) => set({ screenDirection: e.target.value as AppSettings['screenDirection'] })}
+                >
+                  <option value="auto">Automatic</option>
+                  <option value="landscape">Always landscape</option>
+                  <option value="portrait">Always portrait</option>
+                </select>
+              </Field>
+              <Field label="Turn photos" hint="Change only if guests come out sideways.">
+                <select
+                  className={inputClass}
+                  value={s.photoRotation}
+                  onChange={(e) =>
+                    set({
+                      photoRotation:
+                        e.target.value === 'auto' ? 'auto' : (+e.target.value as AppSettings['photoRotation']),
+                    })
+                  }
+                >
+                  <option value="auto">Automatic</option>
+                  <option value={0}>Don't turn</option>
+                  <option value={90}>Quarter turn left</option>
+                  <option value={270}>Quarter turn right</option>
+                  <option value={180}>Upside down</option>
+                </select>
+              </Field>
             </div>
+            <Toggle
+              label="Flash"
+              hint="Lights the screen bright white for each shot, so it works with the front camera. Set the tablet's brightness to maximum for the best effect."
+              checked={s.flash}
+              onChange={(v) => set({ flash: v })}
+            />
             <Toggle
               label="Mirror image"
               hint="Show and save photos like a mirror (natural for the front camera)."
@@ -359,7 +395,7 @@ export function SettingsPage() {
         <Card>
           <h2 className="mb-3 font-semibold">About</h2>
           <ul className="space-y-1 text-sm text-slate-600">
-            <li>Version {__APP_VERSION__}</li>
+            <li>Version {__APP_VERSION__} (built {__BUILD_TIME__})</li>
             <li>Secure context (camera allowed): {window.isSecureContext ? 'Yes' : 'No — open over HTTPS'}</li>
             <li>Installed as app: {matchMedia('(display-mode: standalone)').matches ? 'Yes' : 'No'}</li>
             <li>Offline support: {'serviceWorker' in navigator ? 'Available' : 'Not supported'}</li>

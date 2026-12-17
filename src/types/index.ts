@@ -106,7 +106,7 @@ export interface PrintJob {
   createdAt: number
 }
 
-export type PrintFit = 'fill' | 'actual'
+export type PrintFit = 'fill' | 'margin' | 'actual'
 
 export type StripLayout = 'single' | 'two-up-4x6'
 
@@ -117,6 +117,12 @@ export interface AppSettings {
   intervalSeconds: number
   preferredCameraId?: string
   mirror: boolean
+  /** Light the screen white (and the torch, if the camera has one) for each shot. */
+  flash: boolean
+  /** Which way the booth is drawn; auto follows how the tablet stands. */
+  screenDirection: 'auto' | 'landscape' | 'portrait'
+  /** Anticlockwise turn applied to photos; auto uses the tablet's tilt sensor. */
+  photoRotation: 'auto' | 0 | 90 | 180 | 270
   retakeLimit: number // per shot; 0 = unlimited
   guestPreview: boolean
   autoPrintOnAccept: boolean
@@ -124,7 +130,7 @@ export interface AppSettings {
   paperSize: string
   customPaperWidthMm: number
   customPaperHeightMm: number
-  /** fill = as large as fits the paper; actual = the design's physical size, centred. */
+  /** fill = as large as fits the paper; margin = the same inside a 3 mm border, for printers that can't reach the edge; actual = the design's physical size, centred. */
   printFit: PrintFit
   defaultPrintMode: PrintMode
   defaultCopies: number

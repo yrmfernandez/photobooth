@@ -1,3 +1,9 @@
+import { encodeCanvas } from '../utils/canvas'
+import type { Turn } from '../utils/orientation'
+
+/** Longest side of a saved photo: ample for print spots, and quick to process on a tablet. */
+const MAX_PHOTO_SIDE = 2560
+
 export interface CameraInfo {
   deviceId: string
   label: string
@@ -17,7 +23,7 @@ export async function listCameras(): Promise<CameraInfo[]> {
     .map((d, i) => ({ deviceId: d.deviceId, label: d.label || `Camera ${i + 1}` }))
 }
 
-/** Request the highest practical resolution from the chosen (or front) camera. */
+/** Request a print-quality resolution that a tablet can still preview smoothly from the chosen (or front) camera. */
 export async function startCamera(deviceId?: string): Promise<MediaStream> {
   if (!window.isSecureContext) {
     throw new CameraError('The camera only works when the app is opened over HTTPS (or from the installed app).')
@@ -26,8 +32,8 @@ export async function startCamera(deviceId?: string): Promise<MediaStream> {
     throw new CameraError('This browser does not support camera access. Please use an up-to-date Chrome-based browser.')
   }
   const video: MediaTrackConstraints = {
-    width: { ideal: 4096 },
-    height: { ideal: 4096 },
+    width: { ideal: 2560 },
+    height: { ideal: 1920 },
     ...(deviceId ? { deviceId: { exact: deviceId } } : { facingMode: 'user' }),
   }
   try {
@@ -62,26 +68,28 @@ export function stopStream(stream: MediaStream | null | undefined) {
   stream?.getTracks().forEach((t) => t.stop())
 }
 
-/** Grab the current video frame at full sensor resolution. */
-export async function captureFrame(
+/** Grab the current video frame, mirrored as shown on screen and then turned upright. */
+export function captureFrame(
   video: HTMLVideoElement,
   mirror: boolean,
-): Promise<{ blob: Blob; width: number; height: number }> {
-  const width = video.videoWidth
-  const height = video.videoHeight
-  if (!width || !height) throw new CameraError('The camera is not ready yet. Please try again.')
+  turn: Turn = 0,
+): { blob: Blob; width: number; height: number } {
+  if (!video.videoWidth || !video.videoHeight) throw new CameraError('The camera is not ready yet. Please try again.')
+  const scale = Math.min(1, MAX_PHOTO_SIDE / Math.max(video.videoWidth, video.videoHeight))
+  const w = Math.round(video.videoWidth * scale)
+  const h = Math.round(video.videoHeight * scale)
+  const sideways = turn % 180 !== 0
+  const width = sideways ? h : w
+  const height = sideways ? w : h
   const canvas = document.createElement('canvas')
   canvas.width = width
   canvas.height = height
   const ctx = canvas.getContext('2d')!
-  if (mirror) {
-    ctx.translate(width, 0)
-    ctx.scale(-1, 1)
-  }
-  ctx.drawImage(video, 0, 0, width, height)
-  const blob = await new Promise<Blob>((resolve, reject) =>
-    canvas.toBlob((b) => (b ? resolve(b) : reject(new CameraError('Could not save the photo.'))), 'image/jpeg', 0.95),
-  )
+  ctx.translate(width / 2, height / 2)
+  ctx.rotate((-turn * Math.PI) / 180)
+  if (mirror) ctx.scale(-1, 1)
+  ctx.drawImage(video, -w / 2, -h / 2, w, h)
+  const blob = encodeCanvas(canvas, 'image/jpeg', 0.95)
   canvas.width = canvas.height = 0
   return { blob, width, height }
 }
@@ -109,4 +117,12 @@ export async function waitForFreshFrame(video: HTMLVideoElement, timeoutMs: numb
     }, 50)
     video.requestVideoFrameCallback?.(() => finish(video.videoWidth > 0))
   })
+}
+
+/** Switch the camera's own light on or off. Does nothing on cameras without one (most front cameras). */
+export async function setTorch(stream: MediaStream | null, on: boolean): Promise<void> {
+  const track = stream?.getVideoTracks()[0]
+  const capabilities = track?.getCapabilities?.() as (MediaTrackCapabilities & { torch?: boolean }) | undefined
+  if (!track || !capabilities?.torch) return
+  await track.applyConstraints({ advanced: [{ torch: on } as MediaTrackConstraintSet] }).catch(() => undefined)
 }
