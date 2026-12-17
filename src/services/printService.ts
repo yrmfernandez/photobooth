@@ -1,14 +1,15 @@
 import { db } from '../db/database'
-import type { PrintMode, PrintProfile } from '../types'
+import type { PrintFit, PrintMode, PrintProfile } from '../types'
 import { uid } from '../utils/misc'
+import type { SizeIn } from '../utils/printProfiles'
 
 export interface PrintRequest {
   outputId: string
   sessionId: string
   blob: Blob
-  /** Physical page size in inches for the @page rule. */
-  pageWidthIn: number
-  pageHeightIn: number
+  photo: SizeIn
+  paper: SizeIn | null
+  fit: PrintFit
   copies: number
   mode: PrintMode
   printerName?: string
@@ -25,12 +26,47 @@ export function canShareFiles(blob?: Blob): boolean {
   }
 }
 
+export interface PrintLayout {
+  /** Physical size of the photo. */
+  photo: SizeIn
+  /** Sheet to request, or null to leave the paper choice to the print dialog. */
+  paper: SizeIn | null
+  fit: PrintFit
+  copies: number
+}
+
 /**
- * Open the system print dialog for an image sized exactly to the page.
- * A hidden iframe isolates print CSS from the app. Copies are rendered as
- * separate pages so they print even when the dialog's copies field is ignored.
+ * The printable document. If the sheet turns out to have the other orientation
+ * than the photo (dialog or driver setting), the photo is rotated 90° so it
+ * still uses the whole sheet instead of shrinking sideways.
  */
-export function printImage(blob: Blob, widthIn: number, heightIn: number, copies = 1): Promise<void> {
+export function buildPrintHtml(url: string, { photo, paper, fit, copies }: PrintLayout): string {
+  const landscape = photo.widthIn > photo.heightIn
+  const square = Math.abs(photo.widthIn - photo.heightIn) < 0.01
+  // Only name a paper size when one was chosen: a fixed size makes Chrome drop choices from its dialog.
+  const size = paper ? `${paper.widthIn}in ${paper.heightIn}in` : square ? 'auto' : landscape ? 'landscape' : 'portrait'
+  const upright = fit === 'fill' ? ['100vw', '100vh'] : [`${photo.widthIn}in`, `${photo.heightIn}in`]
+  const turned = fit === 'fill' ? ['100vh', '100vw'] : upright
+  const sheet = `<div class="sheet"><img src="${url}" alt=""></div>`
+  return `<!doctype html><html><head><title>Photobooth print</title><style>
+    @page { size: ${size}; margin: 0; }
+    html, body { margin: 0; padding: 0; background: #fff; }
+    .sheet { position: relative; width: 100vw; height: 100vh; overflow: hidden; break-after: page; }
+    .sheet:last-child { break-after: auto; }
+    img { position: absolute; top: 50%; left: 50%; width: ${upright[0]}; height: ${upright[1]}; max-width: none;
+      object-fit: contain; transform: translate(-50%, -50%); }
+    ${
+      square
+        ? ''
+        : `@media print and (orientation: ${landscape ? 'portrait' : 'landscape'}) {
+      img { width: ${turned[0]}; height: ${turned[1]}; transform: translate(-50%, -50%) rotate(90deg); }
+    }`
+    }
+  </style></head><body>${sheet.repeat(Math.max(1, copies))}</body></html>`
+}
+
+/** Open the system print dialog. A hidden iframe isolates the print CSS from the app. */
+export function printImage(blob: Blob, layout: PrintLayout): Promise<void> {
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(blob)
     const iframe = document.createElement('iframe')
@@ -49,14 +85,8 @@ export function printImage(blob: Blob, widthIn: number, heightIn: number, copies
       reject(new Error('Printing is not available in this browser. Use Share or Save instead.'))
       return
     }
-    const pages = Array.from({ length: Math.max(1, copies) }, () => `<img src="${url}" alt="">`).join('')
     doc.open()
-    doc.write(`<!doctype html><html><head><title>Photobooth print</title><style>
-      @page { size: ${widthIn}in ${heightIn}in; margin: 0; }
-      html, body { margin: 0; padding: 0; background: #fff; }
-      img { display: block; width: ${widthIn}in; height: ${heightIn}in; object-fit: contain; page-break-after: always; break-after: page; }
-      img:last-child { page-break-after: auto; break-after: auto; }
-    </style></head><body>${pages}</body></html>`)
+    doc.write(buildPrintHtml(url, layout))
     doc.close()
     const imgs = Array.from(doc.images)
     Promise.all(imgs.map((i) => (i.complete ? Promise.resolve() : i.decode().catch(() => undefined))))
@@ -100,7 +130,7 @@ export async function runPrintJob(req: PrintRequest): Promise<{ ok: boolean; err
   let status: 'sent' | 'failed' = 'sent'
   let errorMessage: string | undefined
   try {
-    if (req.mode === 'print') await printImage(req.blob, req.pageWidthIn, req.pageHeightIn, req.copies)
+    if (req.mode === 'print') await printImage(req.blob, req)
     else if (req.mode === 'share') await shareImage(req.blob, req.fileName)
     else downloadBlob(req.blob, req.fileName)
   } catch (e) {
@@ -126,6 +156,6 @@ export async function runPrintJob(req: PrintRequest): Promise<{ ok: boolean; err
   return status === 'failed' ? { ok: false, error: errorMessage } : { ok: true }
 }
 
-export function pageSizeFor(profile: PrintProfile, twoUp: boolean): { widthIn: number; heightIn: number } {
+export function photoSizeFor(profile: PrintProfile, twoUp: boolean): SizeIn {
   return twoUp ? { widthIn: 4, heightIn: 6 } : { widthIn: profile.widthIn, heightIn: profile.heightIn }
 }

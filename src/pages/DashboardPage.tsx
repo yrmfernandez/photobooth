@@ -4,6 +4,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { db } from '../db/database'
 import { useActiveEvent } from '../db/hooks'
 import { TemplatePreview } from '../components/TemplatePreview'
+import { PrintModeSwitch } from '../components/PrintOptions'
 import { OutputThumb } from '../components/OutputThumb'
 import { Alert, Button, Card, PageHeader } from '../components/ui'
 import { getStorageInfo, type StorageInfo } from '../services/storageService'
@@ -57,6 +58,10 @@ export function DashboardPage() {
                     ◉ Start booth
                   </Button>
                   {!template && <Button onClick={() => navigate('/events')}>Assign design</Button>}
+                </div>
+                <div className="mt-4 max-w-xs">
+                  <p className="mb-1 text-sm font-medium text-slate-700">Printing</p>
+                  <PrintModeSwitch />
                 </div>
               </div>
             </div>

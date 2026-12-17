@@ -7,10 +7,12 @@ import { PrintPanel, sendOutput } from '../components/PrintPanel'
 import { TemplatePreview } from '../components/TemplatePreview'
 import { Button } from '../components/ui'
 import {
+  CameraError,
   captureFrame,
   listCameras,
   startCamera,
   stopStream,
+  waitForFreshFrame,
   type CameraInfo,
 } from '../services/cameraService'
 import { createSession, finalizeSession, savePhoto } from '../services/sessionService'
@@ -105,12 +107,31 @@ function Booth({ event, template }: { event: BoothEvent; template: Template }) {
     }
   }, [])
 
+  /** Make sure the preview is really running; restart the camera if it has stalled. */
+  async function ensureCamera(): Promise<boolean> {
+    const isLive = () => streamRef.current?.getVideoTracks().some((t) => t.readyState === 'live') ?? false
+    if (videoRef.current && isLive() && (await waitForFreshFrame(videoRef.current, 1500))) return true
+    if (!alive.current) return false
+    await openCamera(settings.preferredCameraId)
+    return !!videoRef.current && isLive() && (await waitForFreshFrame(videoRef.current, 5000))
+  }
+
   useEffect(() => {
     alive.current = true
     openCamera(settings.preferredCameraId)
     let wakeLock: WakeLockSentinel | undefined
-    navigator.wakeLock?.request('screen').then((w) => (wakeLock = w)).catch(() => undefined)
+    const keepAwake = () =>
+      navigator.wakeLock?.request('screen').then((w) => (wakeLock = w)).catch(() => undefined)
+    keepAwake()
+    // The browser drops the wake lock and may pause the camera whenever the app is hidden (e.g. print dialog).
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return
+      keepAwake()
+      videoRef.current?.play().catch(() => undefined)
+    }
+    document.addEventListener('visibilitychange', onVisible)
     return () => {
+      document.removeEventListener('visibilitychange', onVisible)
       alive.current = false
       stopStream(streamRef.current)
       wakeLock?.release().catch(() => undefined)
@@ -134,6 +155,9 @@ function Booth({ event, template }: { event: BoothEvent; template: Template }) {
     for (const [k, idx] of indices.entries()) {
       if (!alive.current) return
       setCurrent(idx)
+      // Check before the countdown so a stalled camera recovers before guests pose.
+      await ensureCamera()
+      if (!alive.current) return
       for (let c = settings.countdownSeconds; c > 0; c--) {
         setCount(c)
         await wait(1000)
@@ -141,6 +165,8 @@ function Booth({ event, template }: { event: BoothEvent; template: Template }) {
       }
       setCount(null)
       try {
+        if (!(await ensureCamera())) throw new CameraError('The camera stopped responding. Tap Take to try again.')
+        if (!alive.current) return
         const frame = await captureFrame(videoRef.current!, mirror)
         setFlash(true)
         setTimeout(() => setFlash(false), 250)
@@ -190,12 +216,14 @@ function Booth({ event, template }: { event: BoothEvent; template: Template }) {
 
   async function compose(s: Session = session!) {
     setPhase('composing')
+    setError(undefined)
     try {
       const out = await finalizeSession(s, template)
       setOutput(out)
       setPhase('result')
       if (settings.autoPrintOnAccept) {
-        await sendOutput(out, s, template, settings, settings.defaultPrintMode, settings.defaultCopies, event.name)
+        const r = await sendOutput(out, s, template, settings, settings.defaultPrintMode, settings.defaultCopies, event.name)
+        setError(r.error && `Automatic printing failed: ${r.error}`)
       }
     } catch (e) {
       setError(describeError(e))
@@ -381,6 +409,7 @@ function Booth({ event, template }: { event: BoothEvent; template: Template }) {
 
       {phase === 'result' && output && session && (
         <ResultView output={output}>
+          {error && <p className="rounded-xl bg-red-950/80 px-4 py-2">{error}</p>}
           <PrintPanel output={output} session={session} template={template} eventName={event.name} dark />
           <div className="flex flex-wrap gap-2">
             {settings.guestPreview && (

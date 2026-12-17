@@ -85,3 +85,28 @@ export async function captureFrame(
   canvas.width = canvas.height = 0
   return { blob, width, height }
 }
+
+/**
+ * Resolve true once the video delivers a new frame. Browsers can pause the
+ * preview (power saving, print dialog, app switch), which would otherwise
+ * freeze it until someone touches the screen.
+ */
+export async function waitForFreshFrame(video: HTMLVideoElement, timeoutMs: number): Promise<boolean> {
+  if (video.paused) video.play().catch(() => undefined)
+  return new Promise((resolve) => {
+    const startTime = video.currentTime
+    let done = false
+    const finish = (ok: boolean) => {
+      if (done) return
+      done = true
+      clearInterval(poll)
+      clearTimeout(timer)
+      resolve(ok)
+    }
+    const timer = setTimeout(() => finish(false), timeoutMs)
+    const poll = setInterval(() => {
+      if (video.videoWidth && !video.paused && video.currentTime !== startTime) finish(true)
+    }, 50)
+    video.requestVideoFrameCallback?.(() => finish(video.videoWidth > 0))
+  })
+}

@@ -106,6 +106,8 @@ export interface PrintJob {
   createdAt: number
 }
 
+export type PrintFit = 'fill' | 'actual'
+
 export type StripLayout = 'single' | 'two-up-4x6'
 
 export interface AppSettings {
@@ -118,6 +120,12 @@ export interface AppSettings {
   retakeLimit: number // per shot; 0 = unlimited
   guestPreview: boolean
   autoPrintOnAccept: boolean
+  /** 'auto' = pick the paper in the print dialog, 'design' = the design's own size, 'custom', or a PAPER_SIZES key. */
+  paperSize: string
+  customPaperWidthMm: number
+  customPaperHeightMm: number
+  /** fill = as large as fits the paper; actual = the design's physical size, centred. */
+  printFit: PrintFit
   defaultPrintMode: PrintMode
   defaultCopies: number
   stripLayout: StripLayout

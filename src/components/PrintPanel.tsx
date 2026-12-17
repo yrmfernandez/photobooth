@@ -1,10 +1,11 @@
 import { useState } from 'react'
 import { useSettings } from '../db/hooks'
 import { twoUpStrip } from '../services/compositionService'
-import { canShareFiles, pageSizeFor, runPrintJob } from '../services/printService'
+import { canShareFiles, photoSizeFor, runPrintJob } from '../services/printService'
 import type { AppSettings, GeneratedOutput, PrintMode, Session, Template } from '../types'
-import { isStrip } from '../utils/printProfiles'
+import { isStrip, resolvePaper } from '../utils/printProfiles'
 import { safeFileName } from '../utils/misc'
+import { PaperSelect } from './PrintOptions'
 import { Alert, Button } from './ui'
 
 /** Send an output to the printer/share sheet/download, applying strip 2-up if configured. */
@@ -26,15 +27,16 @@ export async function sendOutput(
   }
   const twoUp = isStrip(profile) && settings.stripLayout === 'two-up-4x6'
   const blob = twoUp ? await twoUpStrip(output.blob, profile.dpi, settings.jpegQuality) : output.blob
-  const page = pageSizeFor(profile, twoUp)
+  const photo = photoSizeFor(profile, twoUp)
   const ext = blob.type === 'image/png' ? 'png' : 'jpg'
   const stamp = new Date(session.startedAt).toISOString().replace(/[:T]/g, '-').slice(0, 19)
   return runPrintJob({
     outputId: output.id,
     sessionId: session.id,
     blob,
-    pageWidthIn: page.widthIn,
-    pageHeightIn: page.heightIn,
+    photo,
+    paper: resolvePaper(settings, photo),
+    fit: settings.printFit,
     copies,
     mode,
     printerName: settings.printerName,
@@ -56,7 +58,9 @@ export function PrintPanel({
   dark?: boolean
 }) {
   const settings = useSettings()
-  const [copies, setCopies] = useState(settings.defaultCopies)
+  // Settings load after the first render, so follow the default until the operator changes it.
+  const [chosenCopies, setCopies] = useState<number>()
+  const copies = chosenCopies ?? settings.defaultCopies
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<{ ok: boolean; text: string }>()
   const shareable = canShareFiles(output.blob)
@@ -71,7 +75,7 @@ export function PrintPanel({
         ok: true,
         text:
           mode === 'print'
-            ? 'Sent to the print dialog. Check paper size and set scaling to "Actual size" / 100%.'
+            ? 'Opened the print step. Check that the paper size matches the paper in the printer.'
             : mode === 'share'
               ? 'Shared.'
               : 'Saved to Downloads.',
@@ -87,14 +91,18 @@ export function PrintPanel({
     <div className="space-y-3">
       <div className="flex items-center gap-3">
         <span className={dark ? 'text-slate-300' : 'text-slate-600'}>Copies</span>
-        <Button size="sm" onClick={() => setCopies((c) => Math.max(1, c - 1))} aria-label="Fewer copies">
+        <Button size="sm" onClick={() => setCopies(Math.max(1, copies - 1))} aria-label="Fewer copies">
           −
         </Button>
         <span className="w-8 text-center text-xl font-semibold">{copies}</span>
-        <Button size="sm" onClick={() => setCopies((c) => Math.min(20, c + 1))} aria-label="More copies">
+        <Button size="sm" onClick={() => setCopies(Math.min(20, copies + 1))} aria-label="More copies">
           +
         </Button>
       </div>
+      <label className="flex flex-wrap items-center gap-3">
+        <span className={dark ? 'text-slate-300' : 'text-slate-600'}>Paper</span>
+        <PaperSelect className="!w-auto" />
+      </label>
       <div className="flex flex-wrap gap-2">
         <Button variant="primary" size="lg" disabled={busy} onClick={() => go('print')}>
           🖨 Print
@@ -109,7 +117,7 @@ export function PrintPanel({
         </Button>
       </div>
       <p className={`text-xs ${dark ? 'text-slate-400' : 'text-slate-500'}`}>
-        {template ? `${template.profile.widthIn}×${template.profile.heightIn} in` : ''} · {output.pixelWidth}×
+        {template ? `${+template.profile.widthIn.toFixed(2)}×${+template.profile.heightIn.toFixed(2)} in` : ''} · {output.pixelWidth}×
         {output.pixelHeight}px{twoUp ? ' · printed 2-up on 4×6 for cutting' : ''}
         {shareable ? ' · Share sends the image to a printer app' : ''}
       </p>

@@ -1,15 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
 import { updateSettings } from '../db/database'
 import { useSettings } from '../db/hooks'
+import { PaperSelect, PrintModeSwitch } from '../components/PrintOptions'
 import { Alert, Button, Card, Field, inputClass, PageHeader, Toggle } from '../components/ui'
 import { exportBackup, importBackup } from '../services/backupService'
 import { listCameras, type CameraInfo } from '../services/cameraService'
 import { downloadBlob, printImage } from '../services/printService'
 import { getStorageInfo, requestPersistence, type StorageInfo } from '../services/storageService'
 import { makeTestPattern } from '../services/testPrintService'
-import type { AppSettings, PrintMode, StripLayout } from '../types'
+import type { AppSettings, PrintFit, PrintMode, StripLayout } from '../types'
 import { describeError, formatBytes, todayIso } from '../utils/misc'
-import { PRESET_PROFILES } from '../utils/printProfiles'
+import { PRESET_PROFILES, resolvePaper } from '../utils/printProfiles'
 
 export function SettingsPage() {
   const s = useSettings()
@@ -61,7 +62,7 @@ export function SettingsPage() {
     const p = PRESET_PROFILES.find((x) => x.key === testProfile)!
     try {
       const blob = await makeTestPattern(p)
-      await printImage(blob, p.widthIn, p.heightIn)
+      await printImage(blob, { photo: p, paper: resolvePaper(s, p), fit: s.printFit, copies: 1 })
     } catch (e) {
       setMsg({ kind: 'error', text: describeError(e) })
     }
@@ -73,6 +74,123 @@ export function SettingsPage() {
       {msg && <Alert kind={msg.kind}>{msg.text}</Alert>}
 
       <div className="grid gap-4 lg:grid-cols-2">
+        <Card>
+          <h2 className="mb-3 font-semibold">Printing</h2>
+          <div className="space-y-3">
+            <PrintModeSwitch />
+            <p className="text-sm text-slate-500">
+              {s.autoPrintOnAccept
+                ? 'Automatic: printing starts as soon as the photo is accepted. The tablet may still ask you to confirm.'
+                : 'Manual: nothing prints until someone taps Print.'}
+            </p>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Paper in the printer">
+                <PaperSelect />
+              </Field>
+              <Field label="Photo size on paper">
+                <select
+                  className={inputClass}
+                  value={s.printFit}
+                  onChange={(e) => set({ printFit: e.target.value as PrintFit })}
+                >
+                  <option value="fill">Fill the paper</option>
+                  <option value="actual">Actual size, centred</option>
+                </select>
+              </Field>
+              {s.paperSize === 'custom' &&
+                (['customPaperWidthMm', 'customPaperHeightMm'] as const).map((k) => (
+                  <Field key={k} label={k === 'customPaperWidthMm' ? 'Paper width (mm)' : 'Paper height (mm)'}>
+                    <input
+                      key={s[k]}
+                      type="number"
+                      min={25}
+                      max={500}
+                      className={inputClass}
+                      defaultValue={s[k]}
+                      onBlur={(e) => set({ [k]: Math.min(500, Math.max(25, +e.target.value || s[k])) })}
+                    />
+                  </Field>
+                ))}
+              <Field label="Default copies">
+                <input
+                  type="number"
+                  min={1}
+                  max={20}
+                  className={inputClass}
+                  value={s.defaultCopies}
+                  onChange={(e) => set({ defaultCopies: Math.min(20, Math.max(1, +e.target.value || 1)) })}
+                />
+              </Field>
+              <Field label="Printer name (for records)">
+                <input
+                  className={inputClass}
+                  value={s.printerName}
+                  placeholder="e.g. Canon Selphy CP1500"
+                  onChange={(e) => set({ printerName: e.target.value })}
+                />
+              </Field>
+              <Field label="2×6 strips" hint="How strips are printed.">
+                <select
+                  className={inputClass}
+                  value={s.stripLayout}
+                  onChange={(e) => set({ stripLayout: e.target.value as StripLayout })}
+                >
+                  <option value="single">On 2×6 paper</option>
+                  <option value="two-up-4x6">Two strips on 4×6, then cut</option>
+                </select>
+              </Field>
+              <Field label="Output file">
+                <select
+                  className={inputClass}
+                  value={s.outputFormat}
+                  onChange={(e) => set({ outputFormat: e.target.value as AppSettings['outputFormat'] })}
+                >
+                  <option value="image/jpeg">JPEG (smaller)</option>
+                  <option value="image/png">PNG (lossless, larger)</option>
+                </select>
+              </Field>
+            </div>
+            {s.autoPrintOnAccept && (
+              <Field label="Automatic action">
+                <select
+                  className={inputClass}
+                  value={s.defaultPrintMode}
+                  onChange={(e) => set({ defaultPrintMode: e.target.value as PrintMode })}
+                >
+                  <option value="print">Open print dialog</option>
+                  <option value="share">Open share sheet (printer app)</option>
+                  <option value="download">Save to tablet</option>
+                </select>
+              </Field>
+            )}
+            <div className="flex flex-wrap items-end gap-2 border-t border-slate-200 pt-3">
+              <Field label="Test print">
+                <select className={inputClass} value={testProfile} onChange={(e) => setTestProfile(e.target.value)}>
+                  {PRESET_PROFILES.map((p) => (
+                    <option key={p.key} value={p.key}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Button onClick={testPrint}>Print test sheet</Button>
+              <Button
+                variant="ghost"
+                onClick={async () => {
+                  const p = PRESET_PROFILES.find((x) => x.key === testProfile)!
+                  downloadBlob(await makeTestPattern(p), `test_${p.key}.png`)
+                }}
+              >
+                Save test sheet
+              </Button>
+            </div>
+            <p className="text-xs text-slate-500">
+              The test sheet has borders at the paper edge, 0.1" and 0.25", and 1-inch ruler ticks — use it to check
+              cropping, scaling (should be 100% / actual size), orientation and colour.
+            </p>
+          </div>
+        </Card>
+
         <Card>
           <h2 className="mb-3 font-semibold">Capture</h2>
           <div className="space-y-3">
@@ -134,96 +252,6 @@ export function SettingsPage() {
               checked={s.guestPreview}
               onChange={(v) => set({ guestPreview: v })}
             />
-          </div>
-        </Card>
-
-        <Card>
-          <h2 className="mb-3 font-semibold">Printing</h2>
-          <div className="space-y-3">
-            <div className="grid grid-cols-2 gap-3">
-              <Field label="Default copies">
-                <input
-                  type="number"
-                  min={1}
-                  max={20}
-                  className={inputClass}
-                  value={s.defaultCopies}
-                  onChange={(e) => set({ defaultCopies: Math.min(20, Math.max(1, +e.target.value || 1)) })}
-                />
-              </Field>
-              <Field label="Printer name (for records)">
-                <input
-                  className={inputClass}
-                  value={s.printerName}
-                  placeholder="e.g. Canon Selphy CP1500"
-                  onChange={(e) => set({ printerName: e.target.value })}
-                />
-              </Field>
-              <Field label="2×6 strips" hint="How strips are printed.">
-                <select
-                  className={inputClass}
-                  value={s.stripLayout}
-                  onChange={(e) => set({ stripLayout: e.target.value as StripLayout })}
-                >
-                  <option value="single">On 2×6 paper</option>
-                  <option value="two-up-4x6">Two strips on 4×6, then cut</option>
-                </select>
-              </Field>
-              <Field label="Output file">
-                <select
-                  className={inputClass}
-                  value={s.outputFormat}
-                  onChange={(e) => set({ outputFormat: e.target.value as AppSettings['outputFormat'] })}
-                >
-                  <option value="image/jpeg">JPEG (smaller)</option>
-                  <option value="image/png">PNG (lossless, larger)</option>
-                </select>
-              </Field>
-            </div>
-            <Toggle
-              label="Print automatically when a photo is accepted"
-              hint="Opens the print step without tapping Print. Browsers still show the system print dialog; silent printing needs a verified printer service."
-              checked={s.autoPrintOnAccept}
-              onChange={(v) => set({ autoPrintOnAccept: v })}
-            />
-            {s.autoPrintOnAccept && (
-              <Field label="Automatic action">
-                <select
-                  className={inputClass}
-                  value={s.defaultPrintMode}
-                  onChange={(e) => set({ defaultPrintMode: e.target.value as PrintMode })}
-                >
-                  <option value="print">Open print dialog</option>
-                  <option value="share">Open share sheet (printer app)</option>
-                  <option value="download">Save to tablet</option>
-                </select>
-              </Field>
-            )}
-            <div className="flex flex-wrap items-end gap-2 border-t border-slate-200 pt-3">
-              <Field label="Test print">
-                <select className={inputClass} value={testProfile} onChange={(e) => setTestProfile(e.target.value)}>
-                  {PRESET_PROFILES.map((p) => (
-                    <option key={p.key} value={p.key}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              <Button onClick={testPrint}>Print test sheet</Button>
-              <Button
-                variant="ghost"
-                onClick={async () => {
-                  const p = PRESET_PROFILES.find((x) => x.key === testProfile)!
-                  downloadBlob(await makeTestPattern(p), `test_${p.key}.png`)
-                }}
-              >
-                Save test sheet
-              </Button>
-            </div>
-            <p className="text-xs text-slate-500">
-              The test sheet has borders at the paper edge, 0.1" and 0.25", and 1-inch ruler ticks — use it to check
-              cropping, scaling (should be 100% / actual size), orientation and colour.
-            </p>
           </div>
         </Card>
 
