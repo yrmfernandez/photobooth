@@ -1,15 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
 import { updateSettings } from '../db/database'
 import { useSettings } from '../db/hooks'
-import { PaperSelect, PrintModeSwitch } from '../components/PrintOptions'
+import { PaperSelect, PrinterConnection, PrintModeSwitch } from '../components/PrintOptions'
 import { Alert, Button, Card, Field, inputClass, PageHeader, Toggle } from '../components/ui'
 import { exportBackup, importBackup } from '../services/backupService'
 import { listCameras, type CameraInfo } from '../services/cameraService'
 import { downloadBlob, printImage } from '../services/printService'
+import { printOnStation } from '../services/stationService'
 import { getStorageInfo, requestPersistence, type StorageInfo } from '../services/storageService'
 import { makeTestPattern } from '../services/testPrintService'
 import type { AppSettings, PrintFit, PrintMode, StripLayout } from '../types'
-import { describeError, formatBytes, todayIso } from '../utils/misc'
+import { describeError, formatBytes, todayIso, uid } from '../utils/misc'
 import { PRESET_PROFILES, resolvePaper } from '../utils/printProfiles'
 
 export function SettingsPage() {
@@ -62,7 +63,10 @@ export function SettingsPage() {
     const p = PRESET_PROFILES.find((x) => x.key === testProfile)!
     try {
       const blob = await makeTestPattern(p)
-      await printImage(blob, { photo: p, paper: resolvePaper(s, p), fit: s.printFit, copies: 1 })
+      if (s.stationEnabled) {
+        const note = await printOnStation(s, uid(), blob, p, 1)
+        setMsg({ kind: 'ok', text: note || 'Test sheet sent to the printer.' })
+      } else await printImage(blob, { photo: p, paper: resolvePaper(s, p), fit: s.printFit, copies: 1 })
     } catch (e) {
       setMsg({ kind: 'error', text: describeError(e) })
     }
@@ -77,41 +81,46 @@ export function SettingsPage() {
         <Card>
           <h2 className="mb-3 font-semibold">Printing</h2>
           <div className="space-y-3">
+            <PrinterConnection />
             <PrintModeSwitch />
             <p className="text-sm text-slate-500">
               {s.autoPrintOnAccept
-                ? 'Automatic: printing starts as soon as the photo is accepted. The tablet may still ask you to confirm.'
+                ? `Automatic: printing starts as soon as the photo is accepted.${s.stationEnabled ? '' : ' The tablet may still ask you to confirm.'}`
                 : 'Manual: nothing prints until someone taps Print.'}
             </p>
             <div className="grid grid-cols-2 gap-3">
-              <Field label="Paper in the printer">
-                <PaperSelect />
-              </Field>
-              <Field label="Photo size on paper">
-                <select
-                  className={inputClass}
-                  value={s.printFit}
-                  onChange={(e) => set({ printFit: e.target.value as PrintFit })}
-                >
-                  <option value="fill">Fill the paper</option>
-                  <option value="margin">Fill, with a 3 mm white border</option>
-                  <option value="actual">Actual size, centred</option>
-                </select>
-              </Field>
-              {s.paperSize === 'custom' &&
-                (['customPaperWidthMm', 'customPaperHeightMm'] as const).map((k) => (
-                  <Field key={k} label={k === 'customPaperWidthMm' ? 'Paper width (mm)' : 'Paper height (mm)'}>
-                    <input
-                      key={s[k]}
-                      type="number"
-                      min={25}
-                      max={500}
-                      className={inputClass}
-                      defaultValue={s[k]}
-                      onBlur={(e) => set({ [k]: Math.min(500, Math.max(25, +e.target.value || s[k])) })}
-                    />
+              {!s.stationEnabled && (
+                <>
+                  <Field label="Paper in the printer">
+                    <PaperSelect />
                   </Field>
-                ))}
+                  <Field label="Photo size on paper">
+                    <select
+                      className={inputClass}
+                      value={s.printFit}
+                      onChange={(e) => set({ printFit: e.target.value as PrintFit })}
+                    >
+                      <option value="fill">Fill the paper</option>
+                      <option value="margin">Fill, with a 3 mm white border</option>
+                      <option value="actual">Actual size, centred</option>
+                    </select>
+                  </Field>
+                  {s.paperSize === 'custom' &&
+                    (['customPaperWidthMm', 'customPaperHeightMm'] as const).map((k) => (
+                      <Field key={k} label={k === 'customPaperWidthMm' ? 'Paper width (mm)' : 'Paper height (mm)'}>
+                        <input
+                          key={s[k]}
+                          type="number"
+                          min={25}
+                          max={500}
+                          className={inputClass}
+                          defaultValue={s[k]}
+                          onBlur={(e) => set({ [k]: Math.min(500, Math.max(25, +e.target.value || s[k])) })}
+                        />
+                      </Field>
+                    ))}
+                </>
+              )}
               <Field label="Default copies">
                 <input
                   type="number"
@@ -151,7 +160,7 @@ export function SettingsPage() {
                 </select>
               </Field>
             </div>
-            {s.autoPrintOnAccept && (
+            {s.autoPrintOnAccept && !s.stationEnabled && (
               <Field label="Automatic action">
                 <select
                   className={inputClass}

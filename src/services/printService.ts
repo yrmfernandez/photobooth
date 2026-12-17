@@ -1,7 +1,8 @@
 import { db } from '../db/database'
-import type { PrintFit, PrintMode, PrintProfile } from '../types'
+import type { AppSettings, PrintFit, PrintMode, PrintProfile } from '../types'
 import { uid } from '../utils/misc'
 import type { SizeIn } from '../utils/printProfiles'
+import { printOnStation } from './stationService'
 
 export interface PrintRequest {
   outputId: string
@@ -12,6 +13,7 @@ export interface PrintRequest {
   fit: PrintFit
   copies: number
   mode: PrintMode
+  station: Pick<AppSettings, 'stationAddress' | 'stationCode'>
   printerName?: string
   fileName: string
 }
@@ -130,11 +132,14 @@ export function downloadBlob(blob: Blob, fileName: string) {
 }
 
 /** Run a print/share/download request and record a PrintJob + session status. */
-export async function runPrintJob(req: PrintRequest): Promise<{ ok: boolean; error?: string }> {
+export async function runPrintJob(req: PrintRequest): Promise<{ ok: boolean; error?: string; note?: string }> {
+  const id = uid()
+  let note: string | undefined
   let status: 'sent' | 'failed' = 'sent'
   let errorMessage: string | undefined
   try {
     if (req.mode === 'print') await printImage(req.blob, req)
+    else if (req.mode === 'laptop') note = await printOnStation(req.station, id, req.blob, req.photo, req.copies)
     else if (req.mode === 'share') await shareImage(req.blob, req.fileName)
     else downloadBlob(req.blob, req.fileName)
   } catch (e) {
@@ -144,7 +149,7 @@ export async function runPrintJob(req: PrintRequest): Promise<{ ok: boolean; err
     errorMessage = (e as Error)?.message || 'Printing failed.'
   }
   await db.printJobs.add({
-    id: uid(),
+    id,
     outputId: req.outputId,
     sessionId: req.sessionId,
     copies: req.copies,
@@ -155,9 +160,15 @@ export async function runPrintJob(req: PrintRequest): Promise<{ ok: boolean; err
     createdAt: Date.now(),
   })
   const printStatus =
-    status === 'failed' ? 'failed' : req.mode === 'print' ? 'printed' : req.mode === 'share' ? 'shared' : 'downloaded'
+    status === 'failed'
+      ? 'failed'
+      : req.mode === 'print' || req.mode === 'laptop'
+        ? 'printed'
+        : req.mode === 'share'
+          ? 'shared'
+          : 'downloaded'
   await db.sessions.update(req.sessionId, { printStatus })
-  return status === 'failed' ? { ok: false, error: errorMessage } : { ok: true }
+  return status === 'failed' ? { ok: false, error: errorMessage } : { ok: true, note }
 }
 
 export function photoSizeFor(profile: PrintProfile, twoUp: boolean): SizeIn {

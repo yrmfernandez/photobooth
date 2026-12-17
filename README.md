@@ -51,3 +51,21 @@ The app can't settle these by itself. They need the real devices:
 - Whether the MatePad's browser supports PWA install, camera access and the system print dialog (HarmonyOS/AppGallery
   browsers vary, and a Chromium-based browser is the safest choice).
 - Silent printing isn't possible from a browser. "Automatic" printing still opens the system dialog or share sheet.
+
+## Printing through a laptop
+
+For USB-only printers such as the Epson L121. The tablet stays the camera; a small Windows program on the laptop
+receives each photo over the local network and prints it without a dialog.
+
+1. On the laptop, install the printer's own driver and print any page to check it.
+2. Run `npm run build`, then `print-station\build.cmd`. Copy the whole `print-station\bin` folder to the laptop if it is
+   a different computer, and open `PhotoboothPrinter.exe`.
+3. Choose the printer and paper, then click **Allow the tablet through the firewall** and **Print a test**.
+4. Put the tablet and laptop on the same Wi-Fi. At events without Wi-Fi, turn on the laptop's Mobile hotspot and join it
+   from the tablet; the laptop's address is then normally `192.168.137.1`.
+5. On the tablet: Settings → Print with → **A laptop connected to the printer**. Enter the address and code shown on the
+   laptop. Tap **Open laptop page**, approve the security warning (the laptop makes its own certificate), go back and tap
+   **Test connection**. Tap Allow if the browser asks about devices on the local network.
+
+Photos are not saved on the laptop by the program. If the browser refuses to connect from the website, the laptop also
+serves the booth at `https://<address>:8443/app/`; that copy keeps separate designs and events, so use Export/Import backup.

@@ -39,6 +39,7 @@ export async function sendOutput(
     fit: settings.printFit,
     copies,
     mode,
+    station: settings,
     printerName: settings.printerName,
     fileName: `${safeFileName(eventName)}_${stamp}.${ext}`,
   })
@@ -74,11 +75,13 @@ export function PrintPanel({
       setResult({
         ok: true,
         text:
-          mode === 'print'
-            ? 'Opened the print step. Check that the paper size matches the paper in the printer.'
-            : mode === 'share'
-              ? 'Shared.'
-              : 'Saved to Downloads.',
+          mode === 'laptop'
+            ? r.note || 'Sent to the printer.'
+            : mode === 'print'
+              ? 'Opened the print step. Check that the paper size matches the paper in the printer.'
+              : mode === 'share'
+                ? 'Shared.'
+                : 'Saved to Downloads.',
       })
     } else if (r.error) {
       setResult({ ok: false, text: `${r.error} Your photo is still saved — try Save or Share instead.` })
@@ -99,13 +102,15 @@ export function PrintPanel({
           +
         </Button>
       </div>
-      <label className="flex flex-wrap items-center gap-3">
-        <span className={dark ? 'text-slate-300' : 'text-slate-600'}>Paper</span>
-        <PaperSelect className="!w-auto" />
-      </label>
+      {!settings.stationEnabled && (
+        <label className="flex flex-wrap items-center gap-3">
+          <span className={dark ? 'text-slate-300' : 'text-slate-600'}>Paper</span>
+          <PaperSelect className="!w-auto" />
+        </label>
+      )}
       <div className="flex flex-wrap gap-2">
-        <Button variant="primary" size="lg" disabled={busy} onClick={() => go('print')}>
-          🖨 Print
+        <Button variant="primary" size="lg" disabled={busy} onClick={() => go(settings.stationEnabled ? 'laptop' : 'print')}>
+          {busy && settings.stationEnabled ? 'Printing…' : '🖨 Print'}
         </Button>
         {shareable && (
           <Button size="lg" disabled={busy} onClick={() => go('share')}>

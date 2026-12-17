@@ -25,3 +25,6 @@ dist-ssr
 
 # Planning document (kept out of the repo)
 *.docx
+
+# Laptop print program build output
+print-station/bin/

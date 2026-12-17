@@ -91,7 +91,7 @@ export interface GeneratedOutput {
   createdAt: number
 }
 
-export type PrintMode = 'print' | 'share' | 'download'
+export type PrintMode = 'print' | 'laptop' | 'share' | 'download'
 export type PrintJobStatus = 'sent' | 'failed'
 
 export interface PrintJob {
@@ -133,6 +133,10 @@ export interface AppSettings {
   /** fill = as large as fits the paper; margin = the same inside a 3 mm border, for printers that can't reach the edge; actual = the design's physical size, centred. */
   printFit: PrintFit
   defaultPrintMode: PrintMode
+  /** Send prints to the Photobooth Printer program on a laptop instead of this tablet's print dialog. */
+  stationEnabled: boolean
+  stationAddress: string
+  stationCode: string
   defaultCopies: number
   stripLayout: StripLayout
   outputFormat: 'image/jpeg' | 'image/png'

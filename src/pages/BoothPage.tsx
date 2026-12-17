@@ -284,7 +284,15 @@ function Booth({ event, template }: { event: BoothEvent; template: Template }) {
       setOutput(out)
       setPhase('result')
       if (settings.autoPrintOnAccept) {
-        const r = await sendOutput(out, s, template, settings, settings.defaultPrintMode, settings.defaultCopies, event.name)
+        const r = await sendOutput(
+          out,
+          s,
+          template,
+          settings,
+          settings.stationEnabled ? 'laptop' : settings.defaultPrintMode,
+          settings.defaultCopies,
+          event.name,
+        )
         setError(r.error && `Automatic printing failed: ${r.error}`)
       }
     } catch (e) {
