@@ -173,6 +173,8 @@ namespace PhotoboothPrinter
                 var paper = FindPaper(doc.PrinterSettings, config.Paper);
                 if (paper != null) doc.DefaultPageSettings.PaperSize = paper;
                 doc.DefaultPageSettings.Landscape = false;
+                if (options.TestOutput == null && !Supports4R(doc.PrinterSettings, config.Paper))
+                    return new PrintResult { Message = No4R };
                 if (options.TestOutput != null)
                 {
                     doc.PrinterSettings.PrintToFile = true;
@@ -216,6 +218,18 @@ namespace PhotoboothPrinter
             if (turn) image.RotateFlip(RotateFlipType.Rotate270FlipNone);
         }
 
+        public const string No4R =
+            "The printer driver on the laptop can't use 4×6 paper. Install the driver from Epson's website, or choose another paper size.";
+
+        /// <summary>Basic drivers silently replace 4x6 with Letter, which wastes photo paper. Asks the driver what it would do.</summary>
+        public static bool Supports4R(PrinterSettings printer, string paper)
+        {
+            if (paper != Custom4R) return true;
+            var page = new PageSettings(printer) { PaperSize = FindPaper(printer, paper), Landscape = false };
+            RectangleF area = page.PrintableArea;
+            return area.Width <= 420 && area.Height <= 620;
+        }
+
         public static PaperSize FindPaper(PrinterSettings printer, string name)
         {
             if (name == Custom4R)
@@ -235,7 +249,7 @@ namespace PhotoboothPrinter
         {
             try
             {
-                string query = "SELECT WorkOffline, DetectedErrorState FROM Win32_Printer WHERE Name='" +
+                string query = "SELECT WorkOffline, DetectedErrorState, PrinterState FROM Win32_Printer WHERE Name='" +
                     name.Replace("\\", "\\\\").Replace("'", "\\'") + "'";
                 using (var search = new ManagementObjectSearcher(query))
                 using (var found = search.Get())
@@ -245,10 +259,14 @@ namespace PhotoboothPrinter
                             if (p["WorkOffline"] is bool && (bool)p["WorkOffline"])
                                 return "The printer looks switched off or unplugged. Photos wait on the laptop until it is back.";
                             int state = Convert.ToInt32(p["DetectedErrorState"] ?? 0);
-                            if (state == 4) return "The printer is out of paper.";
-                            if (state == 6) return "The printer is out of ink.";
-                            if (state == 7) return "The printer cover is open.";
-                            if (state == 8) return "The printer has a paper jam.";
+                            long flags = Convert.ToInt64(p["PrinterState"] ?? 0); // PRINTER_STATUS_* bits
+                            if (state == 4 || (flags & 0x10) != 0) return "The printer is out of paper.";
+                            if (state == 6 || (flags & 0x40000) != 0) return "The printer is out of ink.";
+                            if (state == 7 || (flags & 0x400000) != 0) return "The printer cover is open.";
+                            if (state == 8 || (flags & 0x8) != 0) return "The printer has a paper jam.";
+                            if ((flags & 0x80) != 0) return "The printer looks switched off or unplugged.";
+                            if ((flags & 0x100042) != 0)
+                                return "The printer has stopped with an error. Check its paper and lights. Photos wait until it is fixed.";
                         }
             }
             catch (Exception)
@@ -447,7 +465,7 @@ namespace PhotoboothPrinter
             int copies = Math.Max(1, Math.Min(20, (int)r.Number("copies")));
             var result = printer.Print(job, body, copies, r.Number("w"), r.Number("h"));
             log(result.Ok
-                ? "Printed " + copies + (copies == 1 ? " copy" : " copies") + (result.Message.Length > 0 ? " - " + result.Message : "")
+                ? "Sent " + copies + (copies == 1 ? " copy" : " copies") + " to the printer" + (result.Message.Length > 0 ? " - " + result.Message : "")
                 : "Not printed: " + result.Message);
             SendJson(s, result.Ok ? 200 : 500, result.Ok, result.Message, cors);
         }
@@ -614,14 +632,19 @@ namespace PhotoboothPrinter
             size.SelectedIndex = config.ActualSize ? 1 : 0;
             LoadPrinter();
             printers.SelectedIndexChanged += delegate { LoadPrinter(); };
-            papers.SelectedIndexChanged += delegate { config.Set("paper", (string)papers.SelectedItem); };
+            papers.SelectedIndexChanged += delegate
+            {
+                config.Set("paper", (string)papers.SelectedItem);
+                if (!PhotoPrinter.Supports4R(new PrinterSettings { PrinterName = config.Printer }, config.Paper))
+                    MessageBox.Show(PhotoPrinter.No4R, Text);
+            };
             size.SelectedIndexChanged += delegate { config.Set("size", size.SelectedIndex == 1 ? "actual" : "fit"); };
 
             ShowAddress();
             var timer = new System.Windows.Forms.Timer { Interval = 5000 };
             timer.Tick += delegate { ShowAddress(); };
             timer.Start();
-            Load += delegate { StartServer(); };
+            Load += delegate { StartServer(); WatchPrinter(); };
         }
 
         static void Row(TableLayoutPanel table, string name, Control control)
@@ -658,6 +681,23 @@ namespace PhotoboothPrinter
             papers.SelectedItem = papers.Items.Contains(config.Paper)
                 ? config.Paper : settings.DefaultPageSettings.PaperSize.PaperName;
             if (papers.SelectedItem != null) config.Set("paper", (string)papers.SelectedItem);
+        }
+
+        /// <summary>Printers report trouble some time after a photo was sent, so keep looking.</summary>
+        void WatchPrinter()
+        {
+            var thread = new Thread(delegate()
+            {
+                for (string last = ""; ; Thread.Sleep(5000))
+                {
+                    if (config.Printer.Length == 0) continue;
+                    string now = PhotoPrinter.PrinterWarning(config.Printer);
+                    if (now != last) Log(now.Length > 0 ? "PROBLEM: " + now : "The printer is ready again.");
+                    last = now;
+                }
+            });
+            thread.IsBackground = true;
+            thread.Start();
         }
 
         void StartServer()

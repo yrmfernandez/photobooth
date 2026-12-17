@@ -293,7 +293,7 @@ function Booth({ event, template }: { event: BoothEvent; template: Template }) {
           settings.defaultCopies,
           event.name,
         )
-        setError(r.error && `Automatic printing failed: ${r.error}`)
+        setError(r.error ? `Automatic printing failed: ${r.error}` : r.note || undefined)
       }
     } catch (e) {
       setError(describeError(e))
